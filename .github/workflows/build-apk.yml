@@ -123,6 +123,24 @@ jobs:
             find . \( -name '*.apk' -o -name '*.aab' \) -exec ls -la {} \; 2>/dev/null | head -20 || echo "none found"
             echo '```'
             echo ""
+            echo "### APK hashes and signature"
+            echo '```'
+            for f in $(find . -name '*.apk' 2>/dev/null); do
+              echo "file: $f"
+              sha256sum "$f"
+              APKSIGNER=$(ls /usr/local/lib/android/sdk/build-tools/*/apksigner 2>/dev/null | head -1)
+              if [ -n "$APKSIGNER" ]; then
+                "$APKSIGNER" verify --print-certs "$f" 2>&1 | head -5 || true
+              else
+                echo "no apksigner"
+              fi
+              AAPT=$(ls /usr/local/lib/android/sdk/build-tools/*/aapt2 2>/dev/null | head -1)
+              if [ -n "$AAPT" ]; then
+                "$AAPT" dump badging "$f" 2>&1 | head -1 || true
+              fi
+            done
+            echo '```'
+            echo ""
             echo "### Standalone module outputs"
             echo '```'
             ls -laR TMessagesProj_AppStandalone/build/outputs 2>/dev/null | head -60 || echo "no outputs dir"
@@ -146,6 +164,7 @@ jobs:
           path: |
             **/build/outputs/**/*.apk
             **/build/outputs/**/*.aab
+            **/build/intermediates/**/*.apk
             /tmp/monitor.log
             /tmp/gradle.log
             /tmp/dryrun.log
