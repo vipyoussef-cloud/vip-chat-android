@@ -13,10 +13,7 @@ jobs:
           df -h /
           free -m
           nproc
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
           ls /usr/local/lib/android/sdk 2>/dev/null || echo "no sdk dir"
-          ls -d /usr/local/lib/android/sdk/cmdline-tools/*/bin 2>/dev/null || echo "no cmdline-tools"
 
       - name: Free disk space
         run: |
@@ -47,14 +44,8 @@ jobs:
           SDK_BIN=$(ls -d $SDK_ROOT/cmdline-tools/*/bin 2>/dev/null | head -1)
           if [ -z "$SDK_BIN" ]; then echo "no cmdline-tools found"; exit 1; fi
           echo "$SDK_BIN" >> "$GITHUB_PATH"
-          echo "sdkmanager: $SDK_BIN"
-          "$SDK_BIN/sdkmanager" --version || true
-          "$SDK_BIN/sdkmanager" --list_installed | head -40
-
-      - name: Install Android SDK parts
-        run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          yes | "$SDK_BIN/sdkmanager" --licenses > /dev/null || true
+          "$SDK_BIN/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
           df -h /
 
       - name: Apply app credentials from secrets
@@ -66,6 +57,7 @@ jobs:
           f=TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
           if [ -z "${APP_ID:-}" ] || [ -z "${APP_HASH:-}" ]; then
             echo "::warning::APP_ID/APP_HASH secrets not set - building with the upstream public keys"
+            echo "CREDENTIALS=upstream" >> "$GITHUB_ENV"
             exit 0
           fi
           python3 - "$f" <<'PY'
@@ -79,35 +71,82 @@ jobs:
           open(path, 'w').write(src)
           print("patched APP_ID:", n1, "APP_HASH:", n2)
           PY
-          echo "credentials applied"
+          echo "CREDENTIALS=own" >> "$GITHUB_ENV"
+          echo "credentials applied from repository secrets"
+
+      - name: Task graph check
+        run: |
+          chmod +x gradlew
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone -Pandroid.injected.build.abi=arm64-v8a --dry-run --no-daemon > /tmp/dryrun.log 2>&1 || true
+          grep -i "afat\|package\|assemble\|apk" /tmp/dryrun.log | head -60 > /tmp/dryrun.txt || true
+          cat /tmp/dryrun.txt
 
       - name: Start resource monitor
         run: |
-          nohup bash -c 'while true; do echo "$(date +%T) mem_used=$(free -m | awk "/Mem/{print \$3}")MB disk_free=$(df -h / | awk "NR==2{print \$4}")" >> /tmp/monitor.log; sleep 30; done' > /dev/null 2>&1 &
+          nohup bash -c 'while true; do echo "$(date +%T) mem_used=$(free -m | awk "/Mem/{print \$3}")MB disk_free=$(df -h / | awk "NR==2{print \$4}")" >> /tmp/monitor.log; sleep 20; done' > /dev/null 2>&1 &
 
       - name: Build arm64 APK
         run: |
           START=$(date +%s)
-          chmod +x gradlew
-          ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone -Pandroid.injected.build.abi=arm64-v8a --no-daemon --stacktrace
-          echo "build seconds: $(( $(date +%s) - START ))"
+          set +e
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone -Pandroid.injected.build.abi=arm64-v8a --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
+          RC=${PIPESTATUS[0]}
+          SECONDS_USED=$(( $(date +%s) - START ))
+          echo "gradle exit code: $RC"
+          echo "build seconds: $SECONDS_USED"
+          echo "GRADLE_RC=$RC" >> "$GITHUB_ENV"
+          echo "BUILD_SECONDS=$SECONDS_USED" >> "$GITHUB_ENV"
+          exit $RC
 
-      - name: Report resources
+      - name: Write build summary
         if: always()
         run: |
-          df -h /
-          free -m
-          echo "--- monitor tail ---"
-          tail -3 /tmp/monitor.log || true
-          echo "--- peak memory line ---"
-          sort -t= -k2 -n /tmp/monitor.log | tail -1 || true
-          find . -name '*.apk' -path '*outputs*' -exec ls -la {} \; || true
+          {
+            echo "## Build report"
+            echo ""
+            echo "- gradle exit code: ${GRADLE_RC:-unknown}"
+            echo "- gradle build seconds: ${BUILD_SECONDS:-unknown}"
+            echo "- credentials: ${CREDENTIALS:-unknown}"
+            echo ""
+            echo "### Disk and memory"
+            echo '```'
+            df -h /
+            free -m
+            echo "--- last monitor lines ---"
+            tail -3 /tmp/monitor.log 2>/dev/null || echo "no monitor log"
+            echo "--- peak memory used (MB) ---"
+            awk '{for(i=1;i<=NF;i++) if($i ~ /^mem_used=/){gsub("mem_used=","",$i); gsub("MB","",$i); if($i+0>m) m=$i+0}} END{print m}' /tmp/monitor.log 2>/dev/null || echo "n/a"
+            echo '```'
+            echo ""
+            echo "### APK and AAB files anywhere in the tree"
+            echo '```'
+            find . \( -name '*.apk' -o -name '*.aab' \) -exec ls -la {} \; 2>/dev/null | head -20 || echo "none found"
+            echo '```'
+            echo ""
+            echo "### Standalone module outputs"
+            echo '```'
+            ls -laR TMessagesProj_AppStandalone/build/outputs 2>/dev/null | head -60 || echo "no outputs dir"
+            echo '```'
+            echo ""
+            echo "### Task graph (dry run, filtered)"
+            echo '```'
+            head -40 /tmp/dryrun.txt 2>/dev/null || echo "no dry run log"
+            echo '```'
+            echo ""
+            echo "### Last 40 lines of the gradle log"
+            echo '```'
+            tail -40 /tmp/gradle.log 2>/dev/null || echo "no gradle log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: vip-chat-android-test
           path: |
-            **/build/outputs/apk/**/*.apk
+            **/build/outputs/**/*.apk
+            **/build/outputs/**/*.aab
             /tmp/monitor.log
+            /tmp/gradle.log
+            /tmp/dryrun.log
           if-no-files-found: warn
