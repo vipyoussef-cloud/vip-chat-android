@@ -1,0 +1,113 @@
+name: Build APK (arm64, test)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Environment before
+        run: |
+          df -h /
+          free -m
+          nproc
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          ls /usr/local/lib/android/sdk 2>/dev/null || echo "no sdk dir"
+          ls -d /usr/local/lib/android/sdk/cmdline-tools/*/bin 2>/dev/null || echo "no cmdline-tools"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/lib/node_modules /usr/share/swift || true
+          sudo apt-get clean || true
+          df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Disk after checkout
+        run: |
+          df -h /
+          du -sh . || true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK setup
+        run: |
+          SDK_ROOT=/usr/local/lib/android/sdk
+          echo "sdk.dir=$SDK_ROOT" > local.properties
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDK_BIN=$(ls -d $SDK_ROOT/cmdline-tools/*/bin 2>/dev/null | head -1)
+          if [ -z "$SDK_BIN" ]; then echo "no cmdline-tools found"; exit 1; fi
+          echo "$SDK_BIN" >> "$GITHUB_PATH"
+          echo "sdkmanager: $SDK_BIN"
+          "$SDK_BIN/sdkmanager" --version || true
+          "$SDK_BIN/sdkmanager" --list_installed | head -40
+
+      - name: Install Android SDK parts
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          df -h /
+
+      - name: Apply app credentials from secrets
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_HASH: ${{ secrets.APP_HASH }}
+        run: |
+          set -euo pipefail
+          f=TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+          if [ -z "${APP_ID:-}" ] || [ -z "${APP_HASH:-}" ]; then
+            echo "::warning::APP_ID/APP_HASH secrets not set - building with the upstream public keys"
+            exit 0
+          fi
+          python3 - "$f" <<'PY'
+          import os, re, sys
+          path = sys.argv[1]
+          app_id = os.environ["APP_ID"].strip()
+          app_hash = os.environ["APP_HASH"].strip()
+          src = open(path).read()
+          src, n1 = re.subn(r'public static int APP_ID = \d+;', 'public static int APP_ID = %s;' % app_id, src)
+          src, n2 = re.subn(r'public static String APP_HASH = "[0-9a-fA-F]+";', 'public static String APP_HASH = "%s";' % app_hash, src)
+          open(path, 'w').write(src)
+          print("patched APP_ID:", n1, "APP_HASH:", n2)
+          PY
+          echo "credentials applied"
+
+      - name: Start resource monitor
+        run: |
+          nohup bash -c 'while true; do echo "$(date +%T) mem_used=$(free -m | awk "/Mem/{print \$3}")MB disk_free=$(df -h / | awk "NR==2{print \$4}")" >> /tmp/monitor.log; sleep 30; done' > /dev/null 2>&1 &
+
+      - name: Build arm64 APK
+        run: |
+          START=$(date +%s)
+          chmod +x gradlew
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone -Pandroid.injected.build.abi=arm64-v8a --no-daemon --stacktrace
+          echo "build seconds: $(( $(date +%s) - START ))"
+
+      - name: Report resources
+        if: always()
+        run: |
+          df -h /
+          free -m
+          echo "--- monitor tail ---"
+          tail -3 /tmp/monitor.log || true
+          echo "--- peak memory line ---"
+          sort -t= -k2 -n /tmp/monitor.log | tail -1 || true
+          find . -name '*.apk' -path '*outputs*' -exec ls -la {} \; || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vip-chat-android-test
+          path: |
+            **/build/outputs/apk/**/*.apk
+            /tmp/monitor.log
+          if-no-files-found: warn
