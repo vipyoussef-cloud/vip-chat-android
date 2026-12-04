@@ -1,0 +1,91 @@
+name: Publish APK release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Build run id whose artifact holds the APK
+        required: true
+      tag:
+        description: Release tag to create
+        required: true
+      asset_name:
+        description: File name for the APK asset
+        required: true
+        default: vip-chat-android-arm64.apk
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the build artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh run download "${{ inputs.run_id }}" -n vip-chat-android-test -D dl --repo "$GITHUB_REPOSITORY"
+          find dl -name '*.apk' -printf '%s %p\n' | sort -rn | head -5
+
+      - name: Pick the APK and record its facts
+        run: |
+          set -euo pipefail
+          apk=$(find dl -name '*.apk' -printf '%s %p\n' | sort -rn | head -1 | cut -d' ' -f2-)
+          if [ -z "$apk" ]; then echo "no apk in the artifact"; exit 1; fi
+          echo "APK_PATH=$apk" >> "$GITHUB_ENV"
+          echo "APK_SHA=$(sha256sum "$apk" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "APK_SIZE=$(stat -c%s "$apk")" >> "$GITHUB_ENV"
+          BT=$(ls -d /usr/local/lib/android/sdk/build-tools/* 2>/dev/null | tail -1)
+          if [ -n "$BT" ] && [ -x "$BT/aapt2" ]; then
+            "$BT/aapt2" dump badging "$apk" | head -3 >> /tmp/facts.txt || true
+          fi
+          if [ -n "$BT" ] && [ -x "$BT/apksigner" ]; then
+            "$BT/apksigner" verify --print-certs "$apk" >> /tmp/facts.txt 2>&1 || true
+          fi
+          cat /tmp/facts.txt 2>/dev/null || echo "no apk facts captured"
+
+      - name: Write release notes
+        run: |
+          set -euo pipefail
+          {
+            echo "VIP Chat for Android, native build."
+            echo ""
+            echo "- Built from the Telegram Android source, GPL-2.0. Not made by, endorsed by, or affiliated with Telegram."
+            echo "- Unofficial build. Uses the owner's own Telegram api_id, so it is not a Telegram app release."
+            echo "- Stock Telegram look in this build: the AyuGram-style layout and colours are not in it yet."
+            echo "- arm64 only (arm64-v8a)."
+            echo "- Untested on a real device."
+            echo ""
+            echo "APK facts"
+            echo "- file: ${{ inputs.asset_name }}"
+            echo "- bytes: ${APK_SIZE}"
+            echo "- sha256: ${APK_SHA}"
+            echo ""
+            echo "Package and signature"
+            echo '```'
+            cat /tmp/facts.txt 2>/dev/null || echo "not captured"
+            echo '```'
+          } > /tmp/notes.md
+          cat /tmp/notes.md
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release create "${{ inputs.tag }}" "$APK_PATH#${{ inputs.asset_name }}" --title "VIP Chat Android ${{ inputs.tag }}" --notes-file /tmp/notes.md --repo "$GITHUB_REPOSITORY"
+          gh release view "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" --json url,assets
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "### Release" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "tag: ${{ inputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "apk bytes: ${APK_SIZE:-unknown}" >> "$GITHUB_STEP_SUMMARY"
+          echo "apk sha256: ${APK_SHA:-unknown}" >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/facts.txt 2>/dev/null >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
