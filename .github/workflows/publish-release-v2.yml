@@ -1,0 +1,110 @@
+name: Publish APK release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Build run id whose artifact holds the APK
+        required: true
+      tag:
+        description: Release tag to create or update
+        required: true
+      asset_name:
+        description: File name for the APK asset
+        required: true
+        default: vip-chat-android-arm64.apk
+      notes:
+        description: Release notes intro text (facts are appended automatically)
+        required: false
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the build artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh run download "${{ inputs.run_id }}" -n vip-chat-android-test -D dl --repo "$GITHUB_REPOSITORY"
+          find dl -name '*.apk' -printf '%s %p\n' | sort -rn | head -5
+
+      - name: Pick the APK and record its facts
+        run: |
+          set -euo pipefail
+          apk=$(find dl -name '*.apk' -printf '%s %p\n' | sort -rn | head -1 | cut -d' ' -f2-)
+          if [ -z "$apk" ]; then echo "no apk in the artifact"; exit 1; fi
+          cp "$apk" "/tmp/${{ inputs.asset_name }}"
+          echo "APK_PATH=/tmp/${{ inputs.asset_name }}" >> "$GITHUB_ENV"
+          echo "APK_SHA=$(sha256sum "/tmp/${{ inputs.asset_name }}" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+          echo "APK_SIZE=$(stat -c%s "/tmp/${{ inputs.asset_name }}")" >> "$GITHUB_ENV"
+          BT=$(ls -d /usr/local/lib/android/sdk/build-tools/* 2>/dev/null | tail -1)
+          : > /tmp/facts.txt
+          if [ -n "$BT" ] && [ -x "$BT/aapt2" ]; then
+            "$BT/aapt2" dump badging "/tmp/${{ inputs.asset_name }}" 2>/dev/null | grep -E "^package:|^sdkVersion:|^targetSdkVersion:|^native-code:" >> /tmp/facts.txt || true
+          fi
+          if [ -n "$BT" ] && [ -x "$BT/apksigner" ]; then
+            "$BT/apksigner" verify --print-certs "/tmp/${{ inputs.asset_name }}" 2>/dev/null | grep -E "Signer #1 certificate (DN|SHA-256 digest)" >> /tmp/facts.txt || true
+            "$BT/apksigner" verify --print-certs "/tmp/${{ inputs.asset_name }}" 2>/dev/null | grep -E "^Verified using" >> /tmp/facts.txt || true
+          fi
+          cat /tmp/facts.txt
+
+      - name: Write release notes
+        env:
+          INTRO: ${{ inputs.notes }}
+        run: |
+          set -euo pipefail
+          if [ -n "${INTRO:-}" ]; then
+            printf '%s\n' "$INTRO" > /tmp/notes.md
+          else
+            {
+              echo "VIP Chat for Android, native build."
+              echo ""
+              echo "- Built from the Telegram Android source (GPL-2.0). Not made by, endorsed by, or affiliated with Telegram."
+              echo "- Unofficial build. Not a Telegram app release."
+              echo "- Stock Telegram look so far."
+            } > /tmp/notes.md
+          fi
+          {
+            echo ""
+            echo "The file"
+            echo "- ${{ inputs.asset_name }}"
+            echo "- ${APK_SIZE} bytes"
+            echo "- sha256 ${APK_SHA}"
+            echo ""
+            echo "Package and signature"
+            echo '```'
+            cat /tmp/facts.txt 2>/dev/null || echo "not captured"
+            echo '```'
+          } >> /tmp/notes.md
+          cat /tmp/notes.md
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release exists, replacing the asset and notes"
+            gh release upload "${{ inputs.tag }}" "$APK_PATH" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "${{ inputs.tag }}" --notes-file /tmp/notes.md --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "${{ inputs.tag }}" "$APK_PATH" --title "VIP Chat Android ${{ inputs.tag }}" --notes-file /tmp/notes.md --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release view "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" --json url,assets
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "### Release" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo "tag: ${{ inputs.tag }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "asset: ${{ inputs.asset_name }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "apk bytes: ${APK_SIZE:-unknown}" >> "$GITHUB_STEP_SUMMARY"
+          echo "apk sha256: ${APK_SHA:-unknown}" >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/facts.txt 2>/dev/null >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
