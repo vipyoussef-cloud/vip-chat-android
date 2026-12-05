@@ -1,0 +1,42 @@
+name: Dump emulator proof 2
+
+on: workflow_dispatch
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the emulator proof artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: emulator-proof
+          run-id: 47576375980
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: proof
+
+      - name: Put the screenshots on a proof branch so they can be fetched
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -e
+          ls -l proof
+          API="https://api.github.com/repos/$REPO"
+          HEAD_SHA=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "$API/git/ref/heads/master" | jq -r '.object.sha // empty')
+          echo "master head: $HEAD_SHA"
+          curl -s -o /dev/null -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" \
+            -d "{\"ref\":\"refs/heads/proof\",\"sha\":\"$HEAD_SHA\"}" "$API/git/refs" || true
+          for b in preview-header preview-player; do
+            if [ -f "proof/$b.png" ]; then
+              C=$(base64 -w0 "proof/$b.png")
+              SHA=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "$API/contents/proof/$b.png?ref=proof" | jq -r '.sha // empty')
+              BODY=$(jq -n --arg m "proof: $b" --arg c "$C" --arg s "$SHA" '{message:$m, content:$c} + (if $s=="" then {} else {sha:$s} end)')
+              curl -s -X PUT -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" \
+                -d "$BODY" "$API/contents/proof/$b.png?ref=proof" | jq -r '.commit.sha // .message'
+            fi
+          done
+          echo DONE
