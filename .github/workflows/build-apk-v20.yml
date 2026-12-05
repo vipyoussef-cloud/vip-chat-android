@@ -1,0 +1,1895 @@
+name: Build APK (arm64, look pass 10, frosted glass + decorated title, versionCode 74159)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Environment before
+        run: |
+          df -h /
+          free -m
+          nproc
+          ls /usr/local/lib/android/sdk 2>/dev/null || echo "no sdk dir"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/lib/node_modules /usr/share/swift || true
+          sudo apt-get clean || true
+          df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Disk after checkout
+        run: |
+          df -h /
+          du -sh . || true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK setup
+        run: |
+          SDK_ROOT=/usr/local/lib/android/sdk
+          echo "sdk.dir=$SDK_ROOT" > local.properties
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDK_BIN=$(ls -d $SDK_ROOT/cmdline-tools/*/bin 2>/dev/null | head -1)
+          if [ -z "$SDK_BIN" ]; then echo "no cmdline-tools found"; exit 1; fi
+          echo "$SDK_BIN" >> "$GITHUB_PATH"
+          yes | "$SDK_BIN/sdkmanager" --licenses > /dev/null || true
+          "$SDK_BIN/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          df -h /
+
+      - name: Apply app credentials from secrets
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_HASH: ${{ secrets.APP_HASH }}
+        run: |
+          set -euo pipefail
+          f=TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+          if [ -z "${APP_ID:-}" ] || [ -z "${APP_HASH:-}" ]; then
+            echo "::warning::APP_ID/APP_HASH secrets not set - building with the upstream public keys"
+            echo "CREDENTIALS=upstream" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          python3 - "$f" <<'PY'
+          import os, re, sys
+          path = sys.argv[1]
+          app_id = os.environ["APP_ID"].strip()
+          app_hash = os.environ["APP_HASH"].strip()
+          src = open(path).read()
+          src, n1 = re.subn(r'public static int APP_ID = \d+;', 'public static int APP_ID = %s;' % app_id, src)
+          src, n2 = re.subn(r'public static String APP_HASH = "[0-9a-fA-F]+";', 'public static String APP_HASH = "%s";' % app_hash, src)
+          open(path, 'w').write(src)
+          print("patched APP_ID:", n1, "APP_HASH:", n2)
+          PY
+          echo "CREDENTIALS=own" >> "$GITHUB_ENV"
+          echo "credentials applied from repository secrets"
+
+      - name: Apply VIP look patch
+        run: |
+          set -euo pipefail
+          cat > /tmp/vip_look_patch.py <<'PYPATCH'
+          import sys
+          def patch(path, pairs):
+              src = open(path).read()
+              for old, new, label in pairs:
+                  if old not in src:
+                      print("FAIL: anchor not found: " + label + " in " + path)
+                      sys.exit(1)
+                  if src.count(old) != 1:
+                      print("FAIL: anchor not unique: " + label + " (" + str(src.count(old)) + " matches)")
+                      sys.exit(1)
+                  src = src.replace(old, new, 1)
+                  print("patched: " + label)
+              open(path, "w").write(src)
+
+          BASE = "TMessagesProj/src/main/java/org/telegram/"
+
+          patch(BASE + "ui/ActionBar/ThemeColors.java", [
+              ("public static final int TELEGRAM_COLOR = 0xFF229AF0;",
+               "public static final int TELEGRAM_COLOR = 0xFF4E7EFF;",
+               "accent TELEGRAM_COLOR -> 0xFF4E7EFF"),
+              ("defaultColors[key_chats_unreadCounterMuted] = 0xffBEC3C7;",
+               "defaultColors[key_chats_unreadCounterMuted] = 0xFFC1C2C7;",
+               "muted pill -> 0xFFC1C2C7"),
+          ])
+
+          patch(BASE + "ui/Adapters/DialogsAdapter.java", [
+              ("cell.useSeparator = nextDialog != null;",
+               "cell.useSeparator = false;",
+               "chat list rows: divider off"),
+          ])
+
+          patch(BASE + "messenger/AndroidUtilities.java", [
+              ("""                    Typeface t;
+                              if (Build.VERSION.SDK_INT >= 26) {
+                                  Typeface.Builder builder = new Typeface.Builder(ApplicationLoader.applicationContext.getAssets(), assetPath);
+                                  if (assetPath.contains("rextrabold")) {
+                                      builder.setWeight(800);
+                                  }
+                                  if (assetPath.contains("medium") || assetPath.contains("rbold")) {
+                                      builder.setWeight(700);
+                                  }
+                                  if (assetPath.contains("italic")) {
+                                      builder.setItalic(true);
+                                  }
+                                  t = builder.build();
+                              } else {
+                                  t = Typeface.createFromAsset(ApplicationLoader.applicationContext.getAssets(), assetPath);
+                              }""",
+               """                    Typeface t;
+                              if (assetPath.contains("mono") || assetPath.contains("gram") || assetPath.contains("num")) {
+                                  if (Build.VERSION.SDK_INT >= 26) {
+                                      Typeface.Builder builder = new Typeface.Builder(ApplicationLoader.applicationContext.getAssets(), assetPath);
+                                      if (assetPath.contains("rextrabold")) {
+                                          builder.setWeight(800);
+                                      }
+                                      if (assetPath.contains("medium") || assetPath.contains("rbold")) {
+                                          builder.setWeight(700);
+                                      }
+                                      if (assetPath.contains("italic")) {
+                                          builder.setItalic(true);
+                                      }
+                                      t = builder.build();
+                                  } else {
+                                      t = Typeface.createFromAsset(ApplicationLoader.applicationContext.getAssets(), assetPath);
+                                  }
+                              } else {
+                                  int vipStyle = Typeface.NORMAL;
+                                  if (assetPath.contains("bold") || assetPath.contains("medium")) {
+                                      vipStyle = Typeface.BOLD;
+                                  }
+                                  if (assetPath.contains("italic")) {
+                                      vipStyle = vipStyle | Typeface.ITALIC;
+                                  }
+                                  t = Typeface.create(Typeface.DEFAULT, vipStyle);
+                              }""",
+               "font: bundled Roboto -> system font (mono, gram, num stay bundled)"),
+          ])
+
+          patch(BASE + "ui/DialogsActivity.java", [
+              ("""                SpannableStringBuilder ssb = new SpannableStringBuilder(getString(R.string.AppName));
+                          ssb.setSpan(new ImageSpan(logoDrawable), 0, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                          actionBar.setTitle(ssb, statusDrawable);""",
+               """                TLRPC.User vipMe = UserConfig.getInstance(currentAccount).getCurrentUser();
+                          String vipTitle = vipMe == null ? null : ContactsController.formatName(vipMe.first_name, vipMe.last_name);
+                          if (vipTitle == null || vipTitle.length() == 0) {
+                              vipTitle = getString(R.string.AppName);
+                          }
+                          actionBar.setTitle("\\uD835\\uDC18\\uDC28\\uDC2E\\uDC2C\\uDC2C\\uDC1E\\uDC1F", statusDrawable);
+                          actionBar.setTitleColor(0xFF4E7EFF);""",
+               "header title: account name in accent colour"),
+              ("""            actionBar.setAddToContainer(false);
+                      actionBar.setCastShadows(false);
+                      actionBar.setClipContent(true);""",
+               """            actionBar.setAddToContainer(false);
+                      actionBar.setCastShadows(false);
+                      actionBar.setClipContent(true);
+                      actionBar.setBackgroundColor(0x00000000);""",
+               "header background: transparent over the list"),
+          ])
+
+          patch(BASE + "messenger/LocaleController.java", [
+              ("""                if (dayDiff == 0 || dayDiff == -1 && System.currentTimeMillis() - date < 60 * 60 * 8 * 1000) {
+                              return getInstance().getFormatterDay().format(new Date(date));""",
+               """                if (dayDiff == 0 || dayDiff == -1 && System.currentTimeMillis() - date < 60 * 60 * 8 * 1000) {
+                              return getInstance().getFormatterDayWithSeconds().format(new Date(date));""",
+               "chat list time: seconds shown"),
+          ])
+          # ---- dark theme (default night theme "Dark Blue") colours, measured from his dark screenshot
+          attheme = "TMessagesProj/src/main/assets/darkblue.attheme"
+          theme_src = open(attheme).read()
+          theme_pairs = [
+              ("chat_inBubble", -14471621, -15592683),
+              ("chat_outBubble", -12689014, -14932687),
+              ("chat_inBubbleSelected", -13546911, -14999772),
+              ("chat_outBubbleSelected", -11829841, -14274498),
+              ("chat_topPanelBackground", -14602949, -15198184),
+              ("chat_messagePanelBackground", -14602949, -15526890),
+          ]
+          for key, old, new in theme_pairs:
+              needle = key + "=" + str(old)
+              if needle not in theme_src:
+                  print("FAIL: attheme anchor not found: " + needle)
+                  sys.exit(1)
+              if theme_src.count(needle) != 1:
+                  print("FAIL: attheme anchor not unique: " + needle)
+                  sys.exit(1)
+              theme_src = theme_src.replace(needle, key + "=" + str(new), 1)
+              print("patched theme: " + key + " " + str(old) + " -> " + str(new))
+          open(attheme, "w").write(theme_src)
+
+          # ---- chat header: centred title and subtitle (chat screen only)
+          patch(BASE + "ui/Components/ChatAvatarContainer.java", [
+              ("""    private boolean glassMode;
+              public void setGlassMode() {""",
+               """    private boolean vipCenterTitle;
+
+              public void setVipCenterTitle(boolean value) {
+                  if (vipCenterTitle == value) {
+                      return;
+                  }
+                  vipCenterTitle = value;
+                  requestLayout();
+                  invalidate();
+              }
+
+              private boolean glassMode;
+              public void setGlassMode() {""",
+               "chat header: centred-title flag"),
+              ("""        SimpleTextView subtitleTextLargerCopyView = this.subtitleTextLargerCopyView.get();
+                  if (subtitleTextLargerCopyView != null) {
+                      subtitleTextLargerCopyView.layout(l, subtitleTop, l + subtitleTextLargerCopyView.getMeasuredWidth(), subtitleTop + subtitleTextLargerCopyView.getTextHeight());
+                  }
+              }
+          """,
+               """        SimpleTextView subtitleTextLargerCopyView = this.subtitleTextLargerCopyView.get();
+                  if (subtitleTextLargerCopyView != null) {
+                      subtitleTextLargerCopyView.layout(l, subtitleTop, l + subtitleTextLargerCopyView.getMeasuredWidth(), subtitleTop + subtitleTextLargerCopyView.getTextHeight());
+                  }
+                  if (vipCenterTitle) {
+                      final int vipParentWidth = getParent() instanceof View ? ((View) getParent()).getWidth() : 0;
+                      if (vipParentWidth > 0) {
+                          final int vipBase = getLeft() + Math.round(getTranslationX()) + l;
+                          final int vipMinX = l + dp(52);
+                          final int vipMaxRight = vipParentWidth - dp(52);
+                          int vipTitleX = (vipParentWidth - titleTextView.getMeasuredWidth()) / 2;
+                          if (vipTitleX < vipMinX) {
+                              vipTitleX = vipMinX;
+                          }
+                          if (vipTitleX + titleTextView.getMeasuredWidth() > vipMaxRight) {
+                              vipTitleX = Math.max(vipMinX, vipMaxRight - titleTextView.getMeasuredWidth());
+                          }
+                          titleTextView.setTranslationX(vipTitleX - vipBase);
+                          final View vipSubtitleView = getSubtitleTextView();
+                          if (vipSubtitleView != null) {
+                              int vipSubtitleX = (vipParentWidth - vipSubtitleView.getMeasuredWidth()) / 2;
+                              if (vipSubtitleX < vipMinX) {
+                                  vipSubtitleX = vipMinX;
+                              }
+                              if (vipSubtitleX + vipSubtitleView.getMeasuredWidth() > vipMaxRight) {
+                                  vipSubtitleX = Math.max(vipMinX, vipMaxRight - vipSubtitleView.getMeasuredWidth());
+                              }
+                              vipSubtitleView.setTranslationX(vipSubtitleX - vipBase);
+                          }
+                      }
+                  }
+              }
+          """,
+               "chat header: centre title and subtitle over the header width"),
+          ])
+
+          patch(BASE + "ui/ChatActivity.java", [
+              ("        avatarContainer.setGlassMode();\n        avatarContainer.allowShorterStatus = true;",
+               "        avatarContainer.setGlassMode();\n        avatarContainer.setVipCenterTitle(true);\n        avatarContainer.allowShorterStatus = true;",
+               "chat screen: turn on the centred header title"),
+          ])
+
+          # ---- versionCode bump so the update over v0.2 is unambiguous
+          # buildSrc TelegramBuildAppPlugin computes versionCode = APP_VERSION_CODE * 10 + abiDigit (afat = 9),
+          # so 7408 gives 74089.
+          patch("gradle.properties", [
+              ("APP_VERSION_CODE=7407", "APP_VERSION_CODE=7415", "versionCode base 7407 -> 7415 (APK versionCode 74079 -> 74159)"),
+          ])
+
+          # ---- pass 4: mini player pill on the chat list, driven by the real MediaController
+          mini_java = open("/tmp/vip_mini_player.java").read()
+          dialogs_path = BASE + "ui/DialogsActivity.java"
+          dialogs_src = open(dialogs_path).read()
+          attach_anchor = "        contentView.addView(actionBar, layoutParams);"
+          if dialogs_src.count(attach_anchor) != 1:
+              print("FAIL: mini player attach anchor count " + str(dialogs_src.count(attach_anchor)))
+              sys.exit(1)
+          dialogs_src = dialogs_src.replace(attach_anchor, attach_anchor + "\n        VipMiniPlayer.attach(this, context, contentView, actionBar, getCurrentAccount());", 1)
+          print("patched: mini player attached to the chat list")
+          destroy_anchor = "    public void onFragmentDestroy() {\n        AndroidUtilities.cancelRunOnUIThread(resortAfterTopicsLoaded);"
+          if dialogs_src.count(destroy_anchor) != 1:
+              print("FAIL: mini player destroy anchor count " + str(dialogs_src.count(destroy_anchor)))
+              sys.exit(1)
+          dialogs_src = dialogs_src.replace(destroy_anchor, destroy_anchor + "\n        VipMiniPlayer.detach(this);", 1)
+          print("patched: mini player detached on destroy")
+          dialogs_src = dialogs_src.rstrip() + "\n" + mini_java
+          open(dialogs_path, "w").write(dialogs_src)
+          print("patched: mini player class appended (" + str(len(mini_java)) + " chars)")
+
+          # ---- pass 5: floating drawer panel opened by the header button
+          drawer_java = open("/tmp/vip_drawer.java").read()
+          dialogs_src = open(dialogs_path).read()
+          drawer_attach = "        VipMiniPlayer.attach(this, context, contentView, actionBar, getCurrentAccount());"
+          if dialogs_src.count(drawer_attach) != 1:
+              print("FAIL: drawer attach anchor count " + str(dialogs_src.count(drawer_attach)))
+              sys.exit(1)
+          dialogs_src = dialogs_src.replace(drawer_attach, drawer_attach + "\n        VipDrawer.attach(this, context, contentView, getCurrentAccount());", 1)
+          print("patched: drawer attached to the chat list")
+          drawer_detach = "        VipMiniPlayer.detach(this);"
+          if dialogs_src.count(drawer_detach) != 1:
+              print("FAIL: drawer detach anchor count " + str(dialogs_src.count(drawer_detach)))
+              sys.exit(1)
+          dialogs_src = dialogs_src.replace(drawer_detach, drawer_detach + "\n        VipDrawer.detach(this);", 1)
+          print("patched: drawer detached on destroy")
+          back_anchor = """                if (id == -1) {
+                              if (rightSlidingDialogContainer != null && rightSlidingDialogContainer.hasFragment()) {"""
+          back_new = """                if (id == -1) {
+                              if (!actionBar.isActionModeShowed() && !(rightSlidingDialogContainer != null && rightSlidingDialogContainer.hasFragment()) && !onlySelect && folderId == 0 && communityId == 0 && VipDrawer.open(DialogsActivity.this)) {
+                                  return;
+                              }
+                              if (rightSlidingDialogContainer != null && rightSlidingDialogContainer.hasFragment()) {"""
+          if dialogs_src.count(back_anchor) != 1:
+              print("FAIL: drawer open anchor count " + str(dialogs_src.count(back_anchor)))
+              sys.exit(1)
+          dialogs_src = dialogs_src.replace(back_anchor, back_new, 1)
+          print("patched: drawer opens from the header button")
+          onback_anchor = """    public boolean onBackPressed(boolean invoked) {
+                  if (hasShownSheet()) {"""
+          onback_new = """    public boolean onBackPressed(boolean invoked) {
+                  if (VipDrawer.close(DialogsActivity.this, invoked)) {
+                      return false;
+                  }
+                  if (hasShownSheet()) {"""
+          if dialogs_src.count(onback_anchor) != 1:
+              print("FAIL: drawer back anchor count " + str(dialogs_src.count(onback_anchor)))
+              sys.exit(1)
+          dialogs_src = dialogs_src.replace(onback_anchor, onback_new, 1)
+          print("patched: back closes the drawer")
+          methods_anchor = "    private boolean openAccountSelector(View view) {"
+          methods_new = """    public void vipDrawerSwitchAccount(int account) {
+                  if (account == currentAccount || getParentActivity() == null) {
+                      return;
+                  }
+                  final LaunchActivity launchActivity = (LaunchActivity) getParentActivity();
+                  launchActivity.switchToAccount(account, true);
+                  final DialogsActivity dialogsActivity = new DialogsActivity(arguments);
+                  dialogsActivity.setDelegate(delegate);
+                  launchActivity.presentFragment(dialogsActivity, false, true);
+              }
+
+              public void vipDrawerOpenSettings() {
+                  presentFragment(new SettingsActivity());
+              }
+
+              public void vipDrawerAddAccount() {
+                  if (getParentActivity() == null) {
+                      return;
+                  }
+                  int availableAccount = -1;
+                  for (int a = org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT - 1; a >= 0; a--) {
+                      if (!org.telegram.messenger.UserConfig.getInstance(a).isClientActivated()) {
+                          availableAccount = a;
+                      }
+                  }
+                  if (availableAccount < 0) {
+                      return;
+                  }
+                  presentFragment(new LoginActivity(availableAccount));
+              }
+
+              public void vipDrawerToggleTheme() {
+                  final boolean dark = Theme.isCurrentThemeDark();
+                  android.content.SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("themeconfig", android.content.Context.MODE_PRIVATE);
+                  String dayThemeName = preferences.getString("lastDayTheme", "Blue");
+                  if (Theme.getTheme(dayThemeName) == null || Theme.getTheme(dayThemeName).isDark()) {
+                      dayThemeName = "Blue";
+                  }
+                  String nightThemeName = preferences.getString("lastDarkTheme", "Dark Blue");
+                  if (Theme.getTheme(nightThemeName) == null || !Theme.getTheme(nightThemeName).isDark()) {
+                      nightThemeName = "Dark Blue";
+                  }
+                  Theme.ThemeInfo target = Theme.getTheme(dark ? dayThemeName : nightThemeName);
+                  if (target != null) {
+                      Theme.applyTheme(target);
+                  }
+              }
+
+              private boolean openAccountSelector(View view) {"""
+          if dialogs_src.count(methods_anchor) != 1:
+              print("FAIL: drawer methods anchor count " + str(dialogs_src.count(methods_anchor)))
+              sys.exit(1)
+          dialogs_src = dialogs_src.replace(methods_anchor, methods_new, 1)
+          print("patched: drawer actions added to DialogsActivity")
+          dialogs_src = dialogs_src.rstrip() + "\n" + drawer_java
+          open(dialogs_path, "w").write(dialogs_src)
+          print("patched: drawer class appended (" + str(len(drawer_java)) + " chars)")
+
+          # ---- pass 7: in-app updater
+          updater_java = open("/tmp/vip_updater.java").read()
+          upd_src = open(dialogs_path).read()
+          upd_auto = "        VipDrawer.attach(this, context, contentView, getCurrentAccount());"
+          if upd_src.count(upd_auto) != 1:
+              print("FAIL: updater auto hook count " + str(upd_src.count(upd_auto)))
+              sys.exit(1)
+          upd_src = upd_src.replace(upd_auto, upd_auto + "\n        VipUpdater.autoCheck(this);", 1)
+          print("patched: updater auto-check hooked on the chat list")
+          upd_method_anchor = "    private boolean openAccountSelector(View view) {"
+          upd_method = """    public void vipCheckForUpdates() {
+                  VipUpdater.check(this, true);
+              }
+
+          """ + upd_method_anchor
+          if upd_src.count(upd_method_anchor) != 1:
+              print("FAIL: updater method anchor count " + str(upd_src.count(upd_method_anchor)))
+              sys.exit(1)
+          upd_src = upd_src.replace(upd_method_anchor, upd_method, 1)
+          print("patched: manual check-for-updates entry point")
+          upd_src = upd_src.rstrip() + "\n" + updater_java
+          open(dialogs_path, "w").write(upd_src)
+          print("patched: updater class appended (" + str(len(updater_java)) + " chars)")
+
+          # ---- pass 9: frosted glass header on the chat list
+          patch(BASE + "messenger/SharedConfig.java", [
+              ("""    public static boolean canBlurChat() {
+                  return getDevicePerformanceClass() >= (Build.VERSION.SDK_INT >= 31 ? PERFORMANCE_CLASS_AVERAGE : PERFORMANCE_CLASS_HIGH) || BuildVars.DEBUG_PRIVATE_VERSION;
+              }""",
+               """    public static boolean canBlurChat() {
+                  return true;
+              }""",
+               "glass: chat blur allowed on this device"),
+              ("""    public static boolean chatBlurEnabled() {
+                  return canBlurChat() && LiteMode.isEnabled(LiteMode.FLAG_CHAT_BLUR);
+              }""",
+               """    public static boolean chatBlurEnabled() {
+                  return Build.VERSION.SDK_INT >= 31;
+              }""",
+               "glass: chat blur on for Android 12+ regardless of the lite-mode switch"),
+          ])
+          glass_java = open("/tmp/vip_header_glass.java").read()
+          glass_src = open(dialogs_path).read()
+          glass_anchor = "        VipUpdater.autoCheck(this);"
+          if glass_src.count(glass_anchor) != 1:
+              print("FAIL: glass attach anchor count " + str(glass_src.count(glass_anchor)))
+              sys.exit(1)
+          glass_src = glass_src.replace(glass_anchor, glass_anchor + "\n        VipHeaderGlass.attach((android.view.ViewGroup) contentView, actionBar);", 1)
+          print("patched: glass header attached to the chat list")
+          glass_src = glass_src.rstrip() + "\n" + glass_java
+          open(dialogs_path, "w").write(glass_src)
+          print("patched: glass header class appended (" + str(len(glass_java)) + " chars)")
+
+          PYPATCH
+          cat > /tmp/vip_mini_player.java <<'JAVA'
+          class VipMiniPlayer extends android.widget.FrameLayout implements org.telegram.messenger.NotificationCenter.NotificationCenterDelegate {
+
+              private static final java.util.WeakHashMap<org.telegram.ui.DialogsActivity, VipMiniPlayer> INSTANCES = new java.util.WeakHashMap<>();
+
+              private final int account;
+              private final android.widget.TextView titleView;
+              private final android.widget.TextView subtitleView;
+              private final org.telegram.ui.Components.BackupImageView artworkView;
+              private final VipPlayButton playButton;
+              private long lastArtworkId = Long.MIN_VALUE;
+              private boolean visible;
+
+              static void attach(org.telegram.ui.DialogsActivity fragment, android.content.Context context, android.view.ViewGroup parent, android.view.View actionBarView, int account) {
+                  if (fragment == null || context == null || parent == null || INSTANCES.containsKey(fragment)) {
+                      return;
+                  }
+                  final VipMiniPlayer player = new VipMiniPlayer(context, account);
+                  INSTANCES.put(fragment, player);
+                  final android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, player.dp(56));
+                  lp.gravity = android.view.Gravity.TOP;
+                  lp.leftMargin = player.dp(10);
+                  lp.rightMargin = player.dp(10);
+                  lp.topMargin = player.dp(58);
+                  parent.addView(player, lp);
+                  parent.addOnLayoutChangeListener(new android.view.View.OnLayoutChangeListener() {
+                      @Override
+                      public void onLayoutChange(android.view.View v, int left, int top, int right, int bottom, int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                          int wanted = (actionBarView != null ? actionBarView.getHeight() : 0) + player.dp(6);
+                          if (wanted < player.dp(58)) {
+                              wanted = player.dp(58);
+                          }
+                          if (lp.topMargin != wanted) {
+                              lp.topMargin = wanted;
+                              player.setLayoutParams(lp);
+                          }
+                      }
+                  });
+                  org.telegram.messenger.NotificationCenter center = org.telegram.messenger.NotificationCenter.getInstance(account);
+                  center.addObserver(player, org.telegram.messenger.NotificationCenter.messagePlayingDidStart);
+                  center.addObserver(player, org.telegram.messenger.NotificationCenter.messagePlayingPlayStateChanged);
+                  center.addObserver(player, org.telegram.messenger.NotificationCenter.messagePlayingDidReset);
+                  player.refresh();
+              }
+
+              static void detach(org.telegram.ui.DialogsActivity fragment) {
+                  VipMiniPlayer player = INSTANCES.remove(fragment);
+                  if (player == null) {
+                      return;
+                  }
+                  org.telegram.messenger.NotificationCenter center = org.telegram.messenger.NotificationCenter.getInstance(player.account);
+                  center.removeObserver(player, org.telegram.messenger.NotificationCenter.messagePlayingDidStart);
+                  center.removeObserver(player, org.telegram.messenger.NotificationCenter.messagePlayingPlayStateChanged);
+                  center.removeObserver(player, org.telegram.messenger.NotificationCenter.messagePlayingDidReset);
+              }
+
+              private VipMiniPlayer(android.content.Context context, int account) {
+                  super(context);
+                  this.account = account;
+                  final boolean dark = (context.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+                  final int accent = 0xFF4E7EFF;
+                  final int textColor = dark ? 0xFFFFFFFF : 0xFF101010;
+                  final int subColor = dark ? 0xFF9A9A9E : 0xFF8A8A8E;
+
+                  android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                  bg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+                  bg.setCornerRadius(dp(24));
+                  bg.setColor(dark ? 0xFF1E1E1E : 0xFFF3F3EB);
+                  setBackground(bg);
+                  setElevation(dp(3));
+                  setVisibility(GONE);
+                  setAlpha(0f);
+                  setClickable(true);
+
+                  // One measured row instead of absolutely placed children: every control keeps its place at any width.
+                  android.widget.LinearLayout row = new android.widget.LinearLayout(context);
+                  row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+                  row.setLayoutDirection(android.view.View.LAYOUT_DIRECTION_LTR);
+                  row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                  row.setPadding(dp(8), dp(6), dp(10), dp(6));
+                  addView(row, new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  artworkView = new org.telegram.ui.Components.BackupImageView(context);
+                  artworkView.setRoundRadius(dp(20));
+                  android.widget.LinearLayout.LayoutParams artworkParams = new android.widget.LinearLayout.LayoutParams(dp(40), dp(40));
+                  row.addView(artworkView, artworkParams);
+
+                  titleView = new android.widget.TextView(context);
+                  titleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15);
+                  titleView.setTextColor(textColor);
+                  titleView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                  titleView.setSingleLine(true);
+                  titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+
+                  subtitleView = new android.widget.TextView(context);
+                  subtitleView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
+                  subtitleView.setTextColor(subColor);
+                  subtitleView.setSingleLine(true);
+                  subtitleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+
+                  android.widget.LinearLayout texts = new android.widget.LinearLayout(context);
+                  texts.setOrientation(android.widget.LinearLayout.VERTICAL);
+                  texts.addView(titleView, new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+                  texts.addView(subtitleView, new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+                  android.widget.LinearLayout.LayoutParams textParams = new android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  textParams.leftMargin = dp(10);
+                  textParams.rightMargin = dp(6);
+                  row.addView(texts, textParams);
+
+                  VipPrevButton prevButton = new VipPrevButton(context, accent);
+                  android.widget.LinearLayout.LayoutParams prevParams = new android.widget.LinearLayout.LayoutParams(dp(26), dp(26));
+                  prevParams.rightMargin = dp(6);
+                  row.addView(prevButton, prevParams);
+                  prevButton.setOnClickListener(new android.view.View.OnClickListener() {
+                      @Override
+                      public void onClick(android.view.View v) {
+                          org.telegram.messenger.MediaController.getInstance().playPreviousMessage();
+                      }
+                  });
+
+                  playButton = new VipPlayButton(context, accent);
+                  android.widget.LinearLayout.LayoutParams playParams = new android.widget.LinearLayout.LayoutParams(dp(36), dp(36));
+                  playParams.rightMargin = dp(6);
+                  row.addView(playButton, playParams);
+                  playButton.setOnClickListener(new android.view.View.OnClickListener() {
+                      @Override
+                      public void onClick(android.view.View v) {
+                          org.telegram.messenger.MediaController controller = org.telegram.messenger.MediaController.getInstance();
+                          org.telegram.messenger.MessageObject messageObject = controller.getPlayingMessageObject();
+                          if (messageObject == null || controller.isDownloadingCurrentMessage()) {
+                              return;
+                          }
+                          if (controller.isMessagePaused()) {
+                              controller.playMessage(messageObject);
+                          } else {
+                              controller.pauseMessage(messageObject);
+                          }
+                      }
+                  });
+
+                  VipNextButton nextButton = new VipNextButton(context, accent);
+                  android.widget.LinearLayout.LayoutParams nextParams = new android.widget.LinearLayout.LayoutParams(dp(26), dp(26));
+                  row.addView(nextButton, nextParams);
+                  nextButton.setOnClickListener(new android.view.View.OnClickListener() {
+                      @Override
+                      public void onClick(android.view.View v) {
+                          org.telegram.messenger.MediaController.getInstance().playNextMessage();
+                      }
+                  });
+              }
+
+              private int dp(float value) {
+                  return Math.round(value * getResources().getDisplayMetrics().density);
+              }
+
+              private void refresh() {
+                  org.telegram.messenger.MediaController controller = org.telegram.messenger.MediaController.getInstance();
+                  org.telegram.messenger.MessageObject messageObject = controller.getPlayingMessageObject();
+                  final boolean shouldShow = messageObject != null && messageObject.isMusic();
+                  if (!shouldShow) {
+                      if (visible) {
+                          visible = false;
+                          animate().cancel();
+                          animate().alpha(0f).setDuration(140).withEndAction(new Runnable() {
+                              @Override
+                              public void run() {
+                                  if (!visible) {
+                                      setVisibility(GONE);
+                                  }
+                              }
+                          }).start();
+                      }
+                      return;
+                  }
+                  titleView.setText(messageObject.getMusicTitle());
+                  subtitleView.setText(messageObject.getMusicAuthor());
+                  playButton.setPaused(controller.isMessagePaused());
+                  loadArtwork(messageObject);
+                  if (!visible) {
+                      visible = true;
+                      animate().cancel();
+                      setVisibility(VISIBLE);
+                      setAlpha(0f);
+                      animate().alpha(1f).setDuration(160).start();
+                  }
+              }
+
+              private void loadArtwork(org.telegram.messenger.MessageObject messageObject) {
+                  long id = messageObject.getDocument() != null ? messageObject.getDocument().id : 0L;
+                  if (id == lastArtworkId) {
+                      return;
+                  }
+                  lastArtworkId = id;
+                  String artwork = messageObject.getArtworkUrl(false);
+                  String thumbArtwork = messageObject.getArtworkUrl(true);
+                  if (!android.text.TextUtils.isEmpty(artwork)) {
+                      artworkView.setImage(org.telegram.messenger.ImageLocation.getForPath(artwork), null,
+                              android.text.TextUtils.isEmpty(thumbArtwork) ? null : org.telegram.messenger.ImageLocation.getForPath(thumbArtwork),
+                              null, null, 0, 1, messageObject);
+                  } else if (!android.text.TextUtils.isEmpty(thumbArtwork)) {
+                      artworkView.setImage(org.telegram.messenger.ImageLocation.getForPath(thumbArtwork), null, null, null, null, 0, 1, messageObject);
+                  } else {
+                      artworkView.setImageDrawable(null);
+                  }
+              }
+
+              @Override
+              public void didReceivedNotification(int id, int account, Object... args) {
+                  if (id == org.telegram.messenger.NotificationCenter.messagePlayingDidStart
+                          || id == org.telegram.messenger.NotificationCenter.messagePlayingPlayStateChanged
+                          || id == org.telegram.messenger.NotificationCenter.messagePlayingDidReset) {
+                      refresh();
+                  }
+              }
+
+              private static class VipPlayButton extends android.view.View {
+
+                  private final android.graphics.Paint strokePaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                  private final android.graphics.Paint fillPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                  private final android.graphics.Path path = new android.graphics.Path();
+                  private boolean paused = true;
+
+                  VipPlayButton(android.content.Context context, int color) {
+                      super(context);
+                      setWillNotDraw(false);
+                      strokePaint.setStyle(android.graphics.Paint.Style.STROKE);
+                      strokePaint.setStrokeWidth(Math.max(2f, getResources().getDisplayMetrics().density * 1.6f));
+                      strokePaint.setColor(color);
+                      fillPaint.setStyle(android.graphics.Paint.Style.FILL);
+                      fillPaint.setColor(color);
+                  }
+
+                  void setPaused(boolean value) {
+                      if (paused != value) {
+                          paused = value;
+                          invalidate();
+                      }
+                  }
+
+                  @Override
+                  protected void onDraw(android.graphics.Canvas canvas) {
+                      float cx = getWidth() / 2f;
+                      float cy = getHeight() / 2f;
+                      float radius = Math.min(cx, cy) - strokePaint.getStrokeWidth();
+                      canvas.drawCircle(cx, cy, radius, strokePaint);
+                      path.reset();
+                      if (paused) {
+                          path.moveTo(cx - radius * 0.30f, cy - radius * 0.46f);
+                          path.lineTo(cx - radius * 0.30f, cy + radius * 0.46f);
+                          path.lineTo(cx + radius * 0.52f, cy);
+                          path.close();
+                          canvas.drawPath(path, fillPaint);
+                      } else {
+                          float barWidth = radius * 0.20f;
+                          float barHeight = radius * 0.92f;
+                          android.graphics.RectF leftBar = new android.graphics.RectF(cx - radius * 0.44f, cy - barHeight / 2f, cx - radius * 0.44f + barWidth, cy + barHeight / 2f);
+                          android.graphics.RectF rightBar = new android.graphics.RectF(cx + radius * 0.24f, cy - barHeight / 2f, cx + radius * 0.24f + barWidth, cy + barHeight / 2f);
+                          canvas.drawRoundRect(leftBar, barWidth / 2f, barWidth / 2f, fillPaint);
+                          canvas.drawRoundRect(rightBar, barWidth / 2f, barWidth / 2f, fillPaint);
+                      }
+                  }
+              }
+
+              private static class VipPrevButton extends android.view.View {
+
+                  private final android.graphics.Paint fillPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                  private final android.graphics.Path path = new android.graphics.Path();
+
+                  VipPrevButton(android.content.Context context, int color) {
+                      super(context);
+                      setWillNotDraw(false);
+                      fillPaint.setStyle(android.graphics.Paint.Style.FILL);
+                      fillPaint.setColor(color);
+                  }
+
+                  @Override
+                  protected void onDraw(android.graphics.Canvas canvas) {
+                      float cx = getWidth() / 2f;
+                      float cy = getHeight() / 2f;
+                      float width = getWidth() * 0.72f;
+                      float height = getHeight() * 0.62f;
+                      float barWidth = width * 0.18f;
+                      canvas.drawRect(cx - width / 2f, cy - height / 2f, cx - width / 2f + barWidth, cy + height / 2f, fillPaint);
+                      path.reset();
+                      path.moveTo(cx + width / 2f, cy - height / 2f);
+                      path.lineTo(cx + width / 2f, cy + height / 2f);
+                      path.lineTo(cx - width / 2f + barWidth + width * 0.08f, cy);
+                      path.close();
+                      canvas.drawPath(path, fillPaint);
+                  }
+              }
+
+              private static class VipNextButton extends android.view.View {
+
+                  private final android.graphics.Paint fillPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                  private final android.graphics.Path path = new android.graphics.Path();
+
+                  VipNextButton(android.content.Context context, int color) {
+                      super(context);
+                      setWillNotDraw(false);
+                      fillPaint.setStyle(android.graphics.Paint.Style.FILL);
+                      fillPaint.setColor(color);
+                  }
+
+                  @Override
+                  protected void onDraw(android.graphics.Canvas canvas) {
+                      float cx = getWidth() / 2f;
+                      float cy = getHeight() / 2f;
+                      float width = getWidth() * 0.72f;
+                      float height = getHeight() * 0.62f;
+                      float barWidth = width * 0.18f;
+                      canvas.drawRect(cx + width / 2f - barWidth, cy - height / 2f, cx + width / 2f, cy + height / 2f, fillPaint);
+                      path.reset();
+                      path.moveTo(cx - width / 2f, cy - height / 2f);
+                      path.lineTo(cx - width / 2f, cy + height / 2f);
+                      path.lineTo(cx + width / 2f - barWidth - width * 0.08f, cy);
+                      path.close();
+                      canvas.drawPath(path, fillPaint);
+                  }
+              }
+          }
+
+          JAVA
+          cat > /tmp/vip_drawer.java <<'JAVAD'
+
+          class VipDrawer extends android.widget.FrameLayout {
+
+              private static final java.util.WeakHashMap<org.telegram.ui.DialogsActivity, VipDrawer> INSTANCES = new java.util.WeakHashMap<>();
+
+              private final org.telegram.ui.DialogsActivity fragment;
+              private final int account;
+              private final android.widget.LinearLayout panel;
+              private final android.view.View scrim;
+              private boolean opened;
+
+              static void attach(org.telegram.ui.DialogsActivity fragment, android.content.Context context, android.view.ViewGroup parent, int account) {
+                  if (fragment == null || context == null || parent == null || INSTANCES.containsKey(fragment)) {
+                      return;
+                  }
+                  final VipDrawer drawer = new VipDrawer(fragment, context, account);
+                  INSTANCES.put(fragment, drawer);
+                  parent.addView(drawer, new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+                  drawer.setVisibility(GONE);
+              }
+
+              static void detach(org.telegram.ui.DialogsActivity fragment) {
+                  INSTANCES.remove(fragment);
+              }
+
+              static boolean open(org.telegram.ui.DialogsActivity fragment) {
+                  VipDrawer drawer = INSTANCES.get(fragment);
+                  if (drawer == null) {
+                      return false;
+                  }
+                  drawer.showDrawer();
+                  return true;
+              }
+
+              static boolean close(org.telegram.ui.DialogsActivity fragment, boolean animate) {
+                  VipDrawer drawer = INSTANCES.get(fragment);
+                  if (drawer == null || !drawer.opened) {
+                      return false;
+                  }
+                  drawer.hideDrawer(animate);
+                  return true;
+              }
+
+              private VipDrawer(org.telegram.ui.DialogsActivity fragment, android.content.Context context, int account) {
+                  super(context);
+                  this.fragment = fragment;
+                  this.account = account;
+                  final boolean dark = org.telegram.ui.ActionBar.Theme.isCurrentThemeDark();
+                  final int panelColor = dark ? 0xFF1E1E1E : 0xFFFFFFFF;
+                  final int cardColor = dark ? 0xFF2A2A2A : 0xFFF2F2F3;
+                  final int textColor = dark ? 0xFFFFFFFF : 0xFF111111;
+                  final int subColor = dark ? 0xFF9A9A9E : 0xFF8A8A8E;
+                  final int accent = 0xFF4E7EFF;
+
+                  scrim = new android.view.View(context);
+                  scrim.setBackgroundColor(0x66000000);
+                  scrim.setOnClickListener(new android.view.View.OnClickListener() {
+                      @Override
+                      public void onClick(android.view.View v) {
+                          hideDrawer(true);
+                      }
+                  });
+                  addView(scrim, new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+
+                  panel = new android.widget.LinearLayout(context);
+                  panel.setOrientation(android.widget.LinearLayout.VERTICAL);
+                  android.graphics.drawable.GradientDrawable panelBackground = new android.graphics.drawable.GradientDrawable();
+                  panelBackground.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+                  panelBackground.setCornerRadius(dp(24));
+                  panelBackground.setColor(panelColor);
+                  panel.setBackground(panelBackground);
+                  panel.setElevation(dp(8));
+                  panel.setPadding(dp(18), dp(18), dp(18), dp(18));
+                  panel.setClickable(true);
+                  int width = dp(300);
+                  int screenWidth = getResources().getDisplayMetrics().widthPixels;
+                  if (width > screenWidth - dp(40)) {
+                      width = screenWidth - dp(40);
+                  }
+                  android.widget.FrameLayout.LayoutParams panelParams = new android.widget.FrameLayout.LayoutParams(width, android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+                  panelParams.gravity = android.view.Gravity.LEFT;
+                  panelParams.leftMargin = dp(10);
+                  panelParams.topMargin = dp(10);
+                  panelParams.bottomMargin = dp(10);
+                  addView(panel, panelParams);
+
+                  org.telegram.messenger.UserConfig userConfig = org.telegram.messenger.UserConfig.getInstance(account);
+                  org.telegram.tgnet.TLRPC.User user = userConfig.getCurrentUser();
+
+                  android.widget.LinearLayout header = new android.widget.LinearLayout(context);
+                  header.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+                  header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+
+                  org.telegram.ui.Components.BackupImageView avatar = new org.telegram.ui.Components.BackupImageView(context);
+                  avatar.setRoundRadius(dp(32));
+                  org.telegram.ui.Components.AvatarDrawable avatarDrawable = new org.telegram.ui.Components.AvatarDrawable();
+                  avatarDrawable.setInfo(account, user);
+                  if (user != null) {
+                      avatar.getImageReceiver().setCurrentAccount(account);
+                      android.graphics.drawable.Drawable thumb = avatarDrawable;
+                      avatar.setImage(org.telegram.messenger.ImageLocation.getForUserOrChat(account, user, org.telegram.messenger.ImageLocation.TYPE_SMALL), "50_50",
+                              org.telegram.messenger.ImageLocation.getForUserOrChat(user, org.telegram.messenger.ImageLocation.TYPE_STRIPPED), "50_50", thumb, user);
+                  }
+                  header.addView(avatar, new android.widget.LinearLayout.LayoutParams(dp(64), dp(64)));
+
+                  android.view.View spacer = new android.view.View(context);
+                  header.addView(spacer, new android.widget.LinearLayout.LayoutParams(0, dp(1), 1f));
+
+                  android.widget.ImageView moon = new android.widget.ImageView(context);
+                  moon.setImageResource(dark ? R.drawable.menu_day_mode_24 : R.drawable.menu_night_mode_24);
+                  moon.setColorFilter(textColor);
+                  moon.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
+                  moon.setOnClickListener(new android.view.View.OnClickListener() {
+                      @Override
+                      public void onClick(android.view.View v) {
+                          hideDrawer(false);
+                          fragment.vipDrawerToggleTheme();
+                      }
+                  });
+                  header.addView(moon, new android.widget.LinearLayout.LayoutParams(dp(40), dp(40)));
+                  panel.addView(header, new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                  android.widget.TextView nameView = new android.widget.TextView(context);
+                  nameView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 20);
+                  nameView.setTextColor(textColor);
+                  nameView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                  nameView.setSingleLine(true);
+                  nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                  String displayName = user != null ? org.telegram.messenger.ContactsController.formatName(user.first_name, user.last_name) : "";
+                  nameView.setText(displayName);
+                  android.widget.LinearLayout.LayoutParams nameParams = new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+                  nameParams.topMargin = dp(14);
+                  panel.addView(nameView, nameParams);
+
+                  android.widget.TextView usernameView = new android.widget.TextView(context);
+                  usernameView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14);
+                  usernameView.setTextColor(subColor);
+                  usernameView.setSingleLine(true);
+                  usernameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                  usernameView.setText(user != null && !android.text.TextUtils.isEmpty(user.username) ? "@" + user.username : "");
+                  android.widget.LinearLayout.LayoutParams usernameParams = new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+                  usernameParams.topMargin = dp(4);
+                  panel.addView(usernameView, usernameParams);
+
+                  android.widget.LinearLayout card = new android.widget.LinearLayout(context);
+                  card.setOrientation(android.widget.LinearLayout.VERTICAL);
+                  android.graphics.drawable.GradientDrawable cardBackground = new android.graphics.drawable.GradientDrawable();
+                  cardBackground.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+                  cardBackground.setCornerRadius(dp(18));
+                  cardBackground.setColor(cardColor);
+                  card.setBackground(cardBackground);
+                  card.setPadding(dp(6), dp(6), dp(6), dp(6));
+
+                  for (int a = 0; a < org.telegram.messenger.UserConfig.MAX_ACCOUNT_COUNT; a++) {
+                      final int otherAccount = a;
+                      final org.telegram.messenger.UserConfig otherConfig = org.telegram.messenger.UserConfig.getInstance(a);
+                      if (!otherConfig.isClientActivated()) {
+                          continue;
+                      }
+                      final org.telegram.tgnet.TLRPC.User otherUser = otherConfig.getCurrentUser();
+                      android.widget.LinearLayout row = new android.widget.LinearLayout(context);
+                      row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+                      row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                      row.setPadding(dp(8), 0, dp(8), 0);
+                      row.setBackground(org.telegram.ui.ActionBar.Theme.createSelectorDrawable(0x1A000000, 2, dp(12)));
+
+                      org.telegram.ui.Components.BackupImageView rowAvatar = new org.telegram.ui.Components.BackupImageView(context);
+                      rowAvatar.setRoundRadius(dp(17));
+                      org.telegram.ui.Components.AvatarDrawable rowDrawable = new org.telegram.ui.Components.AvatarDrawable();
+                      rowDrawable.setInfo(a, otherUser);
+                      if (otherUser != null) {
+                          rowAvatar.getImageReceiver().setCurrentAccount(a);
+                          android.graphics.drawable.Drawable rowThumb = rowDrawable;
+                          rowAvatar.setImage(org.telegram.messenger.ImageLocation.getForUserOrChat(a, otherUser, org.telegram.messenger.ImageLocation.TYPE_SMALL), "50_50",
+                                  org.telegram.messenger.ImageLocation.getForUserOrChat(otherUser, org.telegram.messenger.ImageLocation.TYPE_STRIPPED), "50_50", rowThumb, otherUser);
+                      }
+                      row.addView(rowAvatar, new android.widget.LinearLayout.LayoutParams(dp(34), dp(34)));
+
+                      android.widget.TextView rowName = new android.widget.TextView(context);
+                      rowName.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15);
+                      rowName.setTextColor(textColor);
+                      rowName.setSingleLine(true);
+                      rowName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                      rowName.setText(otherUser != null ? org.telegram.messenger.ContactsController.formatName(otherUser.first_name, otherUser.last_name) : "");
+                      android.widget.LinearLayout.LayoutParams rowNameParams = new android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                      rowNameParams.leftMargin = dp(12);
+                      row.addView(rowName, rowNameParams);
+
+                      if (otherAccount == account) {
+                          android.widget.ImageView check = new android.widget.ImageView(context);
+                          check.setImageResource(R.drawable.msg_check_s);
+                          check.setColorFilter(accent);
+                          check.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
+                          row.addView(check, new android.widget.LinearLayout.LayoutParams(dp(20), dp(20)));
+                      }
+
+                      row.setOnClickListener(new android.view.View.OnClickListener() {
+                          @Override
+                          public void onClick(android.view.View v) {
+                              hideDrawer(true);
+                              if (otherAccount != account) {
+                                  fragment.vipDrawerSwitchAccount(otherAccount);
+                              }
+                          }
+                      });
+                      card.addView(row, new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+                  }
+
+                  android.widget.LinearLayout addRow = new android.widget.LinearLayout(context);
+                  addRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+                  addRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                  addRow.setPadding(dp(8), 0, dp(8), 0);
+                  addRow.setBackground(org.telegram.ui.ActionBar.Theme.createSelectorDrawable(0x1A000000, 2, dp(12)));
+                  android.widget.ImageView addIcon = new android.widget.ImageView(context);
+                  addIcon.setImageResource(R.drawable.msg_add);
+                  addIcon.setColorFilter(accent);
+                  addIcon.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
+                  addRow.addView(addIcon, new android.widget.LinearLayout.LayoutParams(dp(22), dp(22)));
+                  android.widget.TextView addText = new android.widget.TextView(context);
+                  addText.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15);
+                  addText.setTextColor(textColor);
+                  addText.setText(org.telegram.messenger.LocaleController.getString(R.string.AddAccount));
+                  android.widget.LinearLayout.LayoutParams addTextParams = new android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  addTextParams.leftMargin = dp(12);
+                  addRow.addView(addText, addTextParams);
+                  addRow.setOnClickListener(new android.view.View.OnClickListener() {
+                      @Override
+                      public void onClick(android.view.View v) {
+                          hideDrawer(true);
+                          fragment.vipDrawerAddAccount();
+                      }
+                  });
+                  card.addView(addRow, new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
+
+                  android.widget.LinearLayout.LayoutParams cardParams = new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+                  cardParams.topMargin = dp(18);
+                  panel.addView(card, cardParams);
+
+                  android.widget.LinearLayout settingsRow = new android.widget.LinearLayout(context);
+                  settingsRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+                  settingsRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                  settingsRow.setPadding(dp(10), 0, dp(10), 0);
+                  settingsRow.setBackground(org.telegram.ui.ActionBar.Theme.createSelectorDrawable(0x1A000000, 2, dp(14)));
+                  android.widget.ImageView settingsIcon = new android.widget.ImageView(context);
+                  settingsIcon.setImageResource(R.drawable.msg_settings);
+                  settingsIcon.setColorFilter(subColor);
+                  settingsIcon.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
+                  settingsRow.addView(settingsIcon, new android.widget.LinearLayout.LayoutParams(dp(24), dp(24)));
+                  android.widget.TextView settingsText = new android.widget.TextView(context);
+                  settingsText.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16);
+                  settingsText.setTextColor(textColor);
+                  settingsText.setText(org.telegram.messenger.LocaleController.getString(R.string.Settings));
+                  android.widget.LinearLayout.LayoutParams settingsTextParams = new android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                  settingsTextParams.leftMargin = dp(14);
+                  settingsRow.addView(settingsText, settingsTextParams);
+                  settingsRow.setOnClickListener(new android.view.View.OnClickListener() {
+                      @Override
+                      public void onClick(android.view.View v) {
+                          hideDrawer(true);
+                          fragment.vipDrawerOpenSettings();
+                      }
+                  });
+                  android.widget.LinearLayout.LayoutParams settingsParams = new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+                  settingsParams.topMargin = dp(14);
+                  panel.addView(settingsRow, settingsParams);
+
+          android.widget.LinearLayout updateRow = new android.widget.LinearLayout(context);
+          updateRow.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+          updateRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+          updateRow.setPadding(dp(10), 0, dp(10), 0);
+          updateRow.setBackground(org.telegram.ui.ActionBar.Theme.createSelectorDrawable(0x1A000000, 2, dp(14)));
+          android.widget.ImageView updateIcon = new android.widget.ImageView(context);
+          updateIcon.setImageResource(R.drawable.menu_download_round);
+          updateIcon.setColorFilter(subColor);
+          updateIcon.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
+          updateRow.addView(updateIcon, new android.widget.LinearLayout.LayoutParams(dp(24), dp(24)));
+          android.widget.TextView updateText = new android.widget.TextView(context);
+          updateText.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16);
+          updateText.setTextColor(textColor);
+          updateText.setText("Check for updates");
+          android.widget.LinearLayout.LayoutParams updateTextParams = new android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+          updateTextParams.leftMargin = dp(14);
+          updateRow.addView(updateText, updateTextParams);
+          updateRow.setOnClickListener(new android.view.View.OnClickListener() {
+              @Override
+              public void onClick(android.view.View v) {
+                  hideDrawer(true);
+                  fragment.vipCheckForUpdates();
+              }
+          });
+          android.widget.LinearLayout.LayoutParams updateParams = new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, dp(54));
+          updateParams.topMargin = dp(4);
+          panel.addView(updateRow, updateParams);
+              }
+
+              private int dp(float value) {
+                  return Math.round(value * getResources().getDisplayMetrics().density);
+              }
+
+              private void showDrawer() {
+                  if (opened) {
+                      return;
+                  }
+                  opened = true;
+                  setVisibility(VISIBLE);
+                  scrim.setAlpha(0f);
+                  int panelWidth = panel.getWidth();
+                  panel.setTranslationX(panelWidth > 0 ? -panelWidth : -dp(320));
+                  animate().cancel();
+                  scrim.animate().alpha(1f).setDuration(200).start();
+                  panel.animate().translationX(0f).setDuration(220).start();
+              }
+
+              private void hideDrawer(boolean animate) {
+                  if (!opened) {
+                      return;
+                  }
+                  opened = false;
+                  if (!animate) {
+                      setVisibility(GONE);
+                      return;
+                  }
+                  scrim.animate().alpha(0f).setDuration(160).start();
+                  panel.animate().translationX(-dp(320)).setDuration(180).withEndAction(new Runnable() {
+                      @Override
+                      public void run() {
+                          if (!opened) {
+                              setVisibility(GONE);
+                          }
+                      }
+                  }).start();
+              }
+          }
+
+          JAVAD
+          cat > /tmp/vip_updater.java <<'JAVAU'
+          class VipUpdater {
+
+              private static final String API = "https://api.github.com/repos/vipyoussef-cloud/vip-chat-android/releases?per_page=10";
+
+              private static boolean autoChecked;
+              private static boolean busy;
+
+              static void autoCheck(final org.telegram.ui.DialogsActivity fragment) {
+                  if (autoChecked) {
+                      return;
+                  }
+                  autoChecked = true;
+                  check(fragment, false);
+              }
+
+              static void check(final org.telegram.ui.DialogsActivity fragment, final boolean manual) {
+                  if (fragment == null || fragment.getParentActivity() == null || busy) {
+                      return;
+                  }
+                  busy = true;
+                  if (manual) {
+                      toast(fragment.getParentActivity(), "Checking for updates...");
+                  }
+                  new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          String error = null;
+                          int newestCode = 0;
+                          String newestTag = null;
+                          String newestNotes = null;
+                          String newestUrl = null;
+                          long newestSize = 0;
+                          try {
+                              java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(API).openConnection();
+                              c.setConnectTimeout(15000);
+                              c.setReadTimeout(20000);
+                              c.setRequestProperty("Accept", "application/vnd.github+json");
+                              c.setRequestProperty("User-Agent", "VIPChat-Updater");
+                              final int code = c.getResponseCode();
+                              if (code != 200) {
+                                  error = "GitHub answered " + code;
+                              } else {
+                                  final java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(c.getInputStream()));
+                                  final StringBuilder sb = new StringBuilder();
+                                  String line;
+                                  while ((line = reader.readLine()) != null) {
+                                      sb.append(line);
+                                  }
+                                  reader.close();
+                                  final org.json.JSONArray releases = new org.json.JSONArray(sb.toString());
+                                  final java.util.regex.Pattern pattern = java.util.regex.Pattern.compile("versionCode[^0-9]{0,3}([0-9]{4,7})");
+                                  for (int i = 0; i < releases.length(); i++) {
+                                      final org.json.JSONObject release = releases.optJSONObject(i);
+                                      if (release == null || release.optBoolean("draft") || release.optBoolean("prerelease")) {
+                                          continue;
+                                      }
+                                      final String body = release.optString("body", "");
+                                      final java.util.regex.Matcher matcher = pattern.matcher(body);
+                                      if (!matcher.find()) {
+                                          continue;
+                                      }
+                                      int versionCode = 0;
+                                      try {
+                                          versionCode = Integer.parseInt(matcher.group(1));
+                                      } catch (Throwable ignore) {
+                                          continue;
+                                      }
+                                      if (versionCode <= newestCode) {
+                                          continue;
+                                      }
+                                      final org.json.JSONArray assets = release.optJSONArray("assets");
+                                      if (assets == null) {
+                                          continue;
+                                      }
+                                      String apkUrl = null;
+                                      long apkSize = 0;
+                                      for (int k = 0; k < assets.length(); k++) {
+                                          final org.json.JSONObject asset = assets.optJSONObject(k);
+                                          if (asset == null) {
+                                              continue;
+                                          }
+                                          final String name = asset.optString("name", "");
+                                          final String url = asset.optString("browser_download_url", "");
+                                          if (!name.endsWith(".apk") || url.isEmpty()) {
+                                              continue;
+                                          }
+                                          final boolean arm64 = name.contains("arm64");
+                                          if (apkUrl == null || arm64) {
+                                              apkUrl = url;
+                                              apkSize = asset.optLong("size", 0);
+                                              if (arm64) {
+                                                  break;
+                                              }
+                                          }
+                                      }
+                                      if (apkUrl == null) {
+                                          continue;
+                                      }
+                                      newestCode = versionCode;
+                                      newestTag = release.optString("tag_name", "");
+                                      newestNotes = body;
+                                      newestUrl = apkUrl;
+                                      newestSize = apkSize;
+                                  }
+                              }
+                          } catch (Throwable e) {
+                              error = e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "");
+                          }
+                          final String resultError = error;
+                          final int resultCode = newestCode;
+                          final String resultTag = newestTag;
+                          final String resultNotes = newestNotes;
+                          final String resultUrl = newestUrl;
+                          final long resultSize = newestSize;
+                          org.telegram.messenger.AndroidUtilities.runOnUIThread(new Runnable() {
+                              @Override
+                              public void run() {
+                                  busy = false;
+                                  final android.app.Activity activity = fragment.getParentActivity();
+                                  if (activity == null) {
+                                      return;
+                                  }
+                                  if (resultError != null) {
+                                      if (manual) {
+                                          toast(activity, "Could not check for updates: " + resultError);
+                                      }
+                                      return;
+                                  }
+                                  final int running = runningVersionCode(activity);
+                                  if (resultCode <= running) {
+                                      if (manual) {
+                                          toast(activity, "This is the newest build (versionCode " + running + ").");
+                                      }
+                                      return;
+                                  }
+                                  showUpdateDialog(fragment, resultTag, resultCode, resultNotes, resultUrl, resultSize);
+                              }
+                          });
+                      }
+                  }, "vip-updater").start();
+              }
+
+              private static void showUpdateDialog(final org.telegram.ui.DialogsActivity fragment, final String tag, final int versionCode, final String notes, final String url, final long size) {
+                  final android.app.Activity activity = fragment.getParentActivity();
+                  if (activity == null) {
+                      return;
+                  }
+                  final org.telegram.ui.ActionBar.AlertDialog.Builder builder = new org.telegram.ui.ActionBar.AlertDialog.Builder(activity);
+                  builder.setTitle("Update available");
+                  StringBuilder message = new StringBuilder();
+                  message.append(tag != null && !tag.isEmpty() ? tag : "new build");
+                  message.append(" - versionCode ").append(versionCode).append("\n\n");
+                  message.append(summarize(notes));
+                  if (size > 0) {
+                      message.append("\n\n").append(Math.max(1, size / (1024 * 1024))).append(" MB");
+                  }
+                  builder.setMessage(message.toString().trim());
+                  builder.setPositiveButton("Download and install", (dialog, which) -> downloadAndInstall(fragment, url));
+                  builder.setNegativeButton("Later", null);
+                  fragment.showDialog(builder.create());
+              }
+
+              private static String summarize(String notes) {
+                  if (notes == null || notes.isEmpty()) {
+                      return "";
+                  }
+                  final StringBuilder sb = new StringBuilder();
+                  final String[] lines = notes.split("\n");
+                  int kept = 0;
+                  for (int i = 0; i < lines.length; i++) {
+                      final String trimmed = lines[i].trim();
+                      if (trimmed.isEmpty() || trimmed.startsWith("```") || trimmed.startsWith("|")) {
+                          continue;
+                      }
+                      sb.append(trimmed).append("\n");
+                      kept++;
+                      if (kept >= 8) {
+                          break;
+                      }
+                  }
+                  return sb.toString().trim();
+              }
+
+              private static void downloadAndInstall(final org.telegram.ui.DialogsActivity fragment, final String url) {
+                  final android.app.Activity activity = fragment.getParentActivity();
+                  if (activity == null || url == null) {
+                      return;
+                  }
+                  if (android.os.Build.VERSION.SDK_INT >= 26 && !activity.getPackageManager().canRequestPackageInstalls()) {
+                      fragment.showDialog(org.telegram.ui.Components.AlertsCreator.createApkRestrictedDialog(activity, null));
+                      return;
+                  }
+                  toast(activity, "Downloading update...");
+                  new Thread(new Runnable() {
+                      @Override
+                      public void run() {
+                          String error = null;
+                          final java.io.File dir = new java.io.File(activity.getFilesDir(), "cache");
+                          dir.mkdirs();
+                          final java.io.File apk = new java.io.File(dir, "vip-chat-update.apk");
+                          try {
+                              java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                              c.setConnectTimeout(15000);
+                              c.setReadTimeout(60000);
+                              c.setInstanceFollowRedirects(true);
+                              c.setRequestProperty("User-Agent", "VIPChat-Updater");
+                              final int code = c.getResponseCode();
+                              if (code != 200) {
+                                  error = "HTTP " + code;
+                              } else {
+                                  final java.io.InputStream in = c.getInputStream();
+                                  final java.io.FileOutputStream out = new java.io.FileOutputStream(apk);
+                                  final byte[] buffer = new byte[16384];
+                                  int read;
+                                  while ((read = in.read(buffer)) > 0) {
+                                      out.write(buffer, 0, read);
+                                  }
+                                  out.close();
+                                  in.close();
+                              }
+                          } catch (Throwable e) {
+                              error = e.getClass().getSimpleName();
+                          }
+                          final String resultError = error;
+                          org.telegram.messenger.AndroidUtilities.runOnUIThread(new Runnable() {
+                              @Override
+                              public void run() {
+                                  final android.app.Activity current = fragment.getParentActivity();
+                                  if (current == null) {
+                                      return;
+                                  }
+                                  if (resultError != null) {
+                                      toast(current, "Download failed: " + resultError);
+                                      return;
+                                  }
+                                  install(fragment, apk);
+                              }
+                          });
+                      }
+                  }, "vip-updater-download").start();
+              }
+
+              private static void install(org.telegram.ui.DialogsActivity fragment, java.io.File apk) {
+                  final android.app.Activity activity = fragment.getParentActivity();
+                  if (activity == null || apk == null || !apk.exists()) {
+                      return;
+                  }
+                  try {
+                      final android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW);
+                      intent.setFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION | android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                      intent.setDataAndType(androidx.core.content.FileProvider.getUriForFile(activity, org.telegram.messenger.ApplicationLoader.getApplicationId() + ".provider", apk), "application/vnd.android.package-archive");
+                      activity.startActivity(intent);
+                  } catch (Throwable e) {
+                      toast(activity, "Could not open the installer: " + e.getClass().getSimpleName());
+                  }
+              }
+
+              private static int runningVersionCode(android.content.Context context) {
+                  try {
+                      final android.content.pm.PackageInfo info = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+                      if (android.os.Build.VERSION.SDK_INT >= 28) {
+                          return (int) info.getLongVersionCode();
+                      }
+                      return info.versionCode;
+                  } catch (Throwable e) {
+                      return 0;
+                  }
+              }
+
+              private static void toast(android.app.Activity activity, String text) {
+                  if (activity == null) {
+                      return;
+                  }
+                  android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_SHORT).show();
+              }
+          }
+
+          JAVAU
+          cat > /tmp/vip_header_glass.java <<'GLASSJ'
+          class VipHeaderGlass extends android.graphics.drawable.Drawable implements java.lang.Runnable {
+
+              private static final float DOWNSCALE = 8f;
+              private static final int BLUR_RADIUS = 2;
+              private static final int BLUR_PASSES = 2;
+
+              private static VipHeaderGlass current;
+
+              private final android.view.ViewGroup root;
+              private final android.view.View bar;
+              private final java.util.HashSet<android.view.View> wired = new java.util.HashSet<>();
+              private final android.graphics.Paint bitmapPaint = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
+              private final android.graphics.Paint tintPaint = new android.graphics.Paint();
+              private final android.graphics.Rect srcRect = new android.graphics.Rect();
+              private android.graphics.Bitmap cache;
+              private boolean scheduled;
+
+              private VipHeaderGlass(android.view.ViewGroup root, android.view.View bar) {
+                  this.root = root;
+                  this.bar = bar;
+                  this.tintPaint.setColor(org.telegram.ui.ActionBar.Theme.isCurrentThemeDark() ? 0x66000000 : 0x8CFFFFFF);
+              }
+
+              static void attach(android.view.ViewGroup root, android.view.View bar) {
+                  if (root == null || bar == null) {
+                      return;
+                  }
+                  if (current != null) {
+                      if (current.root == root) {
+                          return;
+                      }
+                      current.release();
+                  }
+                  current = new VipHeaderGlass(root, bar);
+                  bar.setBackground(current);
+                  current.schedule();
+              }
+
+              private void release() {
+                  if (bar.getBackground() == this) {
+                      bar.setBackground(null);
+                  }
+                  if (cache != null) {
+                      cache.recycle();
+                      cache = null;
+                  }
+                  if (current == this) {
+                      current = null;
+                  }
+              }
+
+              void schedule() {
+                  if (scheduled) {
+                      return;
+                  }
+                  scheduled = true;
+                  root.postDelayed(this, 120);
+              }
+
+              @Override
+              public void run() {
+                  scheduled = false;
+                  rebuild();
+                  invalidateSelf();
+              }
+
+              @Override
+              protected void onBoundsChange(android.graphics.Rect bounds) {
+                  super.onBoundsChange(bounds);
+                  schedule();
+              }
+
+              @Override
+              public void draw(android.graphics.Canvas canvas) {
+                  final android.graphics.Rect bounds = getBounds();
+                  if (bounds.isEmpty()) {
+                      return;
+                  }
+                  if (cache == null || cache.isRecycled() || bar.getWidth() <= 0) {
+                      canvas.drawColor(org.telegram.ui.ActionBar.Theme.isCurrentThemeDark() ? 0x99000000 : 0xF2FFFFFF);
+                      return;
+                  }
+                  final int left = Math.round(bar.getLeft() / DOWNSCALE);
+                  final int top = Math.round(bar.getTop() / DOWNSCALE);
+                  final int right = Math.max(left + 1, Math.min(cache.getWidth(), Math.round((bar.getLeft() + bar.getWidth()) / DOWNSCALE)));
+                  final int bottom = Math.max(top + 1, Math.min(cache.getHeight(), Math.round((bar.getTop() + bar.getHeight()) / DOWNSCALE)));
+                  srcRect.set(left, top, right, bottom);
+                  canvas.drawBitmap(cache, srcRect, bounds, bitmapPaint);
+                  canvas.drawRect(bounds, tintPaint);
+              }
+
+              @Override
+              public void setAlpha(int alpha) {
+              }
+
+              @Override
+              public void setColorFilter(android.graphics.ColorFilter colorFilter) {
+              }
+
+              @Override
+              public int getOpacity() {
+                  return android.graphics.PixelFormat.TRANSLUCENT;
+              }
+
+              private void rebuild() {
+                  final int rootWidth = root.getWidth();
+                  final int rootHeight = root.getHeight();
+                  if (rootWidth <= 0 || rootHeight <= 0 || bar.getWidth() <= 0 || bar.getHeight() <= 0) {
+                      if (bar.isAttachedToWindow()) {
+                          schedule();
+                      }
+                      return;
+                  }
+                  wire(root);
+                  final int smallWidth = Math.max(1, Math.round(rootWidth / DOWNSCALE));
+                  final int smallHeight = Math.max(1, Math.round(rootHeight / DOWNSCALE));
+                  android.graphics.Bitmap small;
+                  try {
+                      small = android.graphics.Bitmap.createBitmap(smallWidth, smallHeight, android.graphics.Bitmap.Config.ARGB_8888);
+                  } catch (Throwable e) {
+                      return;
+                  }
+                  final android.graphics.Canvas canvas = new android.graphics.Canvas(small);
+                  canvas.scale(smallWidth / (float) rootWidth, smallHeight / (float) rootHeight);
+                  final int visibility = bar.getVisibility();
+                  bar.setVisibility(android.view.View.INVISIBLE);
+                  try {
+                      root.draw(canvas);
+                  } catch (Throwable ignore) {
+                  } finally {
+                      bar.setVisibility(visibility);
+                  }
+                  final int[] pixels = new int[smallWidth * smallHeight];
+                  small.getPixels(pixels, 0, smallWidth, 0, 0, smallWidth, smallHeight);
+                  for (int pass = 0; pass < BLUR_PASSES; pass++) {
+                      blur(pixels, smallWidth, smallHeight);
+                  }
+                  small.setPixels(pixels, 0, smallWidth, 0, 0, smallWidth, smallHeight);
+                  if (cache != null) {
+                      cache.recycle();
+                  }
+                  cache = small;
+                  if (bar.getBackground() != this) {
+                      bar.setBackground(this);
+                  }
+              }
+
+              private void wire(android.view.View view) {
+                  if (view instanceof androidx.recyclerview.widget.RecyclerView) {
+                      if (wired.add(view)) {
+                          ((androidx.recyclerview.widget.RecyclerView) view).addOnScrollListener(new androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
+                              @Override
+                              public void onScrolled(androidx.recyclerview.widget.RecyclerView recyclerView, int dx, int dy) {
+                                  schedule();
+                              }
+
+                              @Override
+                              public void onScrollStateChanged(androidx.recyclerview.widget.RecyclerView recyclerView, int newState) {
+                                  if (newState == androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE) {
+                                      schedule();
+                                  }
+                              }
+                          });
+                      }
+                      return;
+                  }
+                  if (view instanceof android.view.ViewGroup) {
+                      final android.view.ViewGroup group = (android.view.ViewGroup) view;
+                      for (int i = 0; i < group.getChildCount(); i++) {
+                          wire(group.getChildAt(i));
+                      }
+                  }
+              }
+
+              private static void blur(int[] pixels, int width, int height) {
+                  final int[] line = new int[Math.max(width, height)];
+                  for (int y = 0; y < height; y++) {
+                      final int row = y * width;
+                      for (int x = 0; x < width; x++) {
+                          int a = 0;
+                          int r = 0;
+                          int g = 0;
+                          int b = 0;
+                          int count = 0;
+                          for (int k = -BLUR_RADIUS; k <= BLUR_RADIUS; k++) {
+                              int sx = x + k;
+                              if (sx < 0) {
+                                  sx = 0;
+                              }
+                              if (sx >= width) {
+                                  sx = width - 1;
+                              }
+                              final int color = pixels[row + sx];
+                              a += (color >>> 24) & 0xFF;
+                              r += (color >> 16) & 0xFF;
+                              g += (color >> 8) & 0xFF;
+                              b += color & 0xFF;
+                              count++;
+                          }
+                          line[x] = ((a / count) << 24) | ((r / count) << 16) | ((g / count) << 8) | (b / count);
+                      }
+                      System.arraycopy(line, 0, pixels, row, width);
+                  }
+                  for (int x = 0; x < width; x++) {
+                      for (int y = 0; y < height; y++) {
+                          int a = 0;
+                          int r = 0;
+                          int g = 0;
+                          int b = 0;
+                          int count = 0;
+                          for (int k = -BLUR_RADIUS; k <= BLUR_RADIUS; k++) {
+                              int sy = y + k;
+                              if (sy < 0) {
+                                  sy = 0;
+                              }
+                              if (sy >= height) {
+                                  sy = height - 1;
+                              }
+                              final int color = pixels[sy * width + x];
+                              a += (color >>> 24) & 0xFF;
+                              r += (color >> 16) & 0xFF;
+                              g += (color >> 8) & 0xFF;
+                              b += color & 0xFF;
+                              count++;
+                          }
+                          line[y] = ((a / count) << 24) | ((r / count) << 16) | ((g / count) << 8) | (b / count);
+                      }
+                      for (int y = 0; y < height; y++) {
+                          pixels[y * width + x] = line[y];
+                      }
+                  }
+              }
+          }
+          GLASSJ
+          python3 /tmp/vip_look_patch.py
+          echo '--- patched lines ---'
+          grep -n '^APP_VERSION_CODE' gradle.properties
+          grep -n 'TELEGRAM_COLOR = ' TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ThemeColors.java | head -2
+          grep -n 'chats_unreadCounterMuted] = ' TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ThemeColors.java | head -2
+          grep -n 'cell.useSeparator' TMessagesProj/src/main/java/org/telegram/ui/Adapters/DialogsAdapter.java | head -3
+          grep -n 'Typeface.create(Typeface.DEFAULT' TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java | head -2
+          grep -n 'setTitleColor(0xFF4E7EFF)' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -2
+          grep -n 'setBackgroundColor(0x00000000)' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -2
+          grep -n 'getFormatterDayWithSeconds' TMessagesProj/src/main/java/org/telegram/messenger/LocaleController.java | head -3
+          echo '--- dark theme colours ---'
+          grep -n '^chat_inBubble=\|^chat_outBubble=\|^chat_inBubbleSelected=\|^chat_outBubbleSelected=\|^chat_topPanelBackground=\|^chat_messagePanelBackground=' TMessagesProj/src/main/assets/darkblue.attheme
+          echo '--- chat header ---'
+          grep -n 'setVipCenterTitle' TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java | head -2
+          grep -n 'vipCenterTitle' TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java | head -4
+          echo '--- mini player ---'
+          grep -n 'VipMiniPlayer.attach' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
+          grep -n 'VipMiniPlayer.detach' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
+          grep -n 'class VipMiniPlayer' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
+          grep -n 'class VipPlayButton\|class VipPrevButton\|class VipCloseButton' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
+          echo '--- updater ---'
+          grep -n 'VipUpdater' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -8
+          grep -n 'Check for updates' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -3
+          grep -n 'canRequestPackageInstalls\|package-archive\|vip-chat-update.apk' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -5
+          echo '--- drawer ---'
+          grep -n 'VipDrawer.attach\|VipDrawer.detach\|VipDrawer.open\|VipDrawer.close' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -6
+          grep -n 'class VipDrawer' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
+          echo '--- glass ---'
+          grep -n 'VipHeaderGlass.attach\|class VipHeaderGlass' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -4
+          grep -n 'public static boolean canBlurChat\|public static boolean chatBlurEnabled' TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java | head -4
+          grep -n 'uD835' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -2
+          grep -n 'vipDrawerSwitchAccount\|vipDrawerOpenSettings\|vipDrawerAddAccount\|vipDrawerToggleTheme' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -6
+
+      - name: Task graph check
+        run: |
+          chmod +x gradlew
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone -Pandroid.injected.build.abi=arm64-v8a --dry-run --no-daemon > /tmp/dryrun.log 2>&1 || true
+          grep -i "afat\|package\|assemble\|apk" /tmp/dryrun.log | head -60 > /tmp/dryrun.txt || true
+          cat /tmp/dryrun.txt
+
+      - name: Start resource monitor
+        run: |
+          nohup bash -c 'while true; do echo "$(date +%T) mem_used=$(free -m | awk "/Mem/{print \$3}")MB disk_free=$(df -h / | awk "NR==2{print \$4}")" >> /tmp/monitor.log; sleep 20; done' > /dev/null 2>&1 &
+
+      - name: Build arm64 APK
+        run: |
+          START=$(date +%s)
+          set +e
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone -Pandroid.injected.build.abi=arm64-v8a -Pandroid.injected.testOnly=false --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
+          RC=${PIPESTATUS[0]}
+          SECONDS_USED=$(( $(date +%s) - START ))
+          echo "gradle exit code: $RC"
+          echo "build seconds: $SECONDS_USED"
+          echo "GRADLE_RC=$RC" >> "$GITHUB_ENV"
+          echo "BUILD_SECONDS=$SECONDS_USED" >> "$GITHUB_ENV"
+          exit $RC
+
+      - name: Ensure the APK installs (clear test-only flag, re-sign, verify)
+        run: |
+          set -euo pipefail
+          APK=TMessagesProj_AppStandalone/build/intermediates/apk/afat/standalone/app.apk
+          test -f "$APK"
+          BT=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/* 2>/dev/null | tail -1)
+          echo "build-tools: $BT"
+          STORE_PASS=$(grep -m1 '^RELEASE_STORE_PASSWORD=' gradle.properties | cut -d= -f2- || true)
+          KEY_PASS=$(grep -m1 '^RELEASE_KEY_PASSWORD=' gradle.properties | cut -d= -f2- || true)
+          ALIAS=$(grep -m1 '^RELEASE_KEY_ALIAS=' gradle.properties | cut -d= -f2- || true)
+          python3 - "$APK" <<'PY' | tee /tmp/testonly.txt
+          import sys, zipfile, struct
+
+          apk = sys.argv[1]
+          work = apk + ".patched"
+
+          def u16(b, o):
+              return struct.unpack_from("<H", b, o)[0]
+
+          def u32(b, o):
+              return struct.unpack_from("<I", b, o)[0]
+
+          def read_pool(b, off):
+              hs = u16(b, off + 2)
+              size = u32(b, off + 4)
+              count = u32(b, off + 8)
+              flags = u32(b, off + 16)
+              strings_start = u32(b, off + 20)
+              utf8 = bool(flags & (1 << 8))
+              offs = [u32(b, off + 28 + 4 * i) for i in range(count)]
+              base = off + strings_start
+              out = []
+              for so in offs:
+                  p = base + so
+                  if utf8:
+                      n = b[p]; p += 1
+                      if n & 0x80:
+                          n = ((n & 0x7f) << 8) | b[p]; p += 1
+                      n2 = b[p]; p += 1
+                      if n2 & 0x80:
+                          n2 = ((n2 & 0x7f) << 8) | b[p]; p += 1
+                      out.append(b[p:p + n].decode("utf-8", "replace"))
+                  else:
+                      n = u16(b, p); p += 2
+                      if n & 0x8000:
+                          n = ((n & 0x7fff) << 16) | u16(b, p); p += 2
+                      out.append(b[p:p + 2 * n].decode("utf-16-le", "replace"))
+              return out
+
+          def patch_manifest(mf):
+              if u16(mf, 0) != 0x0003:
+                  return None
+              total = u32(mf, 4)
+              o = u16(mf, 2)
+              strings = None
+              while o + 8 <= total:
+                  t = u16(mf, o)
+                  hs = u16(mf, o + 2)
+                  sz = u32(mf, o + 4)
+                  if sz <= 0:
+                      break
+                  if t == 0x0001:
+                      strings = read_pool(mf, o)
+                  elif t == 0x0102 and strings is not None:
+                      ext = o + hs
+                      attr_start = u16(mf, ext + 8)
+                      attr_size = u16(mf, ext + 10)
+                      attr_count = u16(mf, ext + 12)
+                      for i in range(attr_count):
+                          a = ext + attr_start + i * attr_size
+                          name = u32(mf, a + 4)
+                          if name < len(strings) and strings[name] == "testOnly":
+                              dtype = mf[a + 15]
+                              data = u32(mf, a + 16)
+                              return a + 16, dtype, data
+                  o += sz
+              return None
+
+          zin = zipfile.ZipFile(apk)
+          mf = zin.read("AndroidManifest.xml")
+          found = patch_manifest(mf)
+          if not found:
+              print("RESULT: clean (no testOnly attribute in the merged manifest)")
+              sys.exit(0)
+          data_off, dtype, data = found
+          print("found testOnly attribute: type=%d data=%d" % (dtype, data))
+          if data == 0:
+              print("RESULT: clean (testOnly already false)")
+              sys.exit(0)
+          mf2 = bytearray(mf)
+          struct.pack_into("<I", mf2, data_off, 0)
+          mf2 = bytes(mf2)
+          check = patch_manifest(mf2)
+          if not check or check[2] != 0:
+              print("RESULT: failed (could not clear the flag)")
+              sys.exit(1)
+          zout = zipfile.ZipFile(work, "w")
+          for item in zin.infolist():
+              payload = mf2 if item.filename == "AndroidManifest.xml" else zin.read(item.filename)
+              zi = zipfile.ZipInfo(item.filename, item.date_time)
+              zi.compress_type = item.compress_type
+              zi.external_attr = item.external_attr
+              zi.internal_attr = item.internal_attr
+              zi.create_system = item.create_system
+              zout.writestr(zi, payload)
+          zout.close()
+          zin.close()
+          print("RESULT: patched")
+          PY
+          if grep -q 'RESULT: patched' /tmp/testonly.txt; then
+            "$BT/zipalign" -f -p 4 "$APK.patched" /tmp/aligned.apk
+            "$BT/apksigner" sign --ks TMessagesProj/config/release.keystore \
+              --ks-pass "pass:$STORE_PASS" --ks-key-alias "$ALIAS" --key-pass "pass:$KEY_PASS" \
+              --out /tmp/signed.apk /tmp/aligned.apk
+            cp /tmp/signed.apk "$APK"
+            echo "re-signed after clearing the test-only flag"
+          fi
+          if grep -q 'RESULT: failed' /tmp/testonly.txt; then
+            echo "could not clear the test-only flag"; exit 1
+          fi
+          echo "--- zipalign check ---"
+          "$BT/zipalign" -c -v 4 "$APK" | tail -3
+          echo "--- apksigner ---"
+          "$BT/apksigner" verify --print-certs "$APK" | head -6
+          echo "--- badging ---"
+          "$BT/aapt2" dump badging "$APK" | head -2
+          echo "--- final test-only check ---"
+          python3 - "$APK" <<'PY'
+          import sys, zipfile, struct
+          apk = sys.argv[1]
+          z = zipfile.ZipFile(apk)
+          mf = z.read("AndroidManifest.xml")
+          i = mf.find("testOnly".encode("utf-16-le"))
+          if i < 0:
+              print("testOnly: absent from manifest string pool")
+          else:
+              print("testOnly: present in manifest, boolean data follows the attribute record")
+          PY
+
+      - name: Write build summary
+        if: always()
+        run: |
+          {
+            echo "## Build report"
+            echo ""
+            echo "- gradle exit code: ${GRADLE_RC:-unknown}"
+            echo "- gradle build seconds: ${BUILD_SECONDS:-unknown}"
+            echo "- credentials: ${CREDENTIALS:-unknown}"
+            echo ""
+            echo "### Disk and memory"
+            echo '```'
+            df -h /
+            free -m
+            echo "--- last monitor lines ---"
+            tail -3 /tmp/monitor.log 2>/dev/null || echo "no monitor log"
+            echo "--- peak memory used (MB) ---"
+            awk '{for(i=1;i<=NF;i++) if($i ~ /^mem_used=/){gsub("mem_used=","",$i); gsub("MB","",$i); if($i+0>m) m=$i+0}} END{print m}' /tmp/monitor.log 2>/dev/null || echo "n/a"
+            echo '```'
+            echo ""
+            echo "### APK and AAB files anywhere in the tree"
+            echo '```'
+            find . \( -name '*.apk' -o -name '*.aab' \) -exec ls -la {} \; 2>/dev/null | head -20 || echo "none found"
+            echo '```'
+            echo ""
+            echo "### APK hashes and signature"
+            echo '```'
+            for f in $(find . -name '*.apk' 2>/dev/null); do
+              echo "file: $f"
+              sha256sum "$f"
+              APKSIGNER=$(ls /usr/local/lib/android/sdk/build-tools/*/apksigner 2>/dev/null | head -1)
+              if [ -n "$APKSIGNER" ]; then
+                "$APKSIGNER" verify --print-certs "$f" 2>&1 | head -5 || true
+              else
+                echo "no apksigner"
+              fi
+              AAPT=$(ls /usr/local/lib/android/sdk/build-tools/*/aapt2 2>/dev/null | head -1)
+              if [ -n "$AAPT" ]; then
+                "$AAPT" dump badging "$f" 2>&1 | head -1 || true
+              fi
+            done
+            echo '```'
+            echo ""
+            echo "### Standalone module outputs"
+            echo '```'
+            ls -laR TMessagesProj_AppStandalone/build/outputs 2>/dev/null | head -60 || echo "no outputs dir"
+            echo '```'
+            echo ""
+            echo "### Task graph (dry run, filtered)"
+            echo '```'
+            head -40 /tmp/dryrun.txt 2>/dev/null || echo "no dry run log"
+            echo '```'
+            echo ""
+            echo "### Last 40 lines of the gradle log"
+            echo '```'
+            tail -40 /tmp/gradle.log 2>/dev/null || echo "no gradle log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vip-chat-android-test
+          path: |
+            **/build/outputs/**/*.apk
+            **/build/outputs/**/*.aab
+            **/build/intermediates/**/*.apk
+            /tmp/monitor.log
+            /tmp/gradle.log
+            /tmp/dryrun.log
+          if-no-files-found: warn
