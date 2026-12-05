@@ -1,0 +1,26 @@
+name: Dump emulator proof 5
+
+on: workflow_dispatch
+
+permissions:
+  actions: read
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the emulator proof artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: emulator-proof
+          run-id: 47576375980
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: proof
+
+      - name: Print the screenshots as base64 in the log
+        run: |
+          set -e
+          ls -l proof
+          echo "HDRB64:$(base64 -w0 proof/preview-header.png)"
+          echo "PLR64:$(base64 -w0 proof/preview-player.png)"
+          echo PRINTED
