@@ -893,7 +893,7 @@ jobs:
                   return org.telegram.messenger.AndroidUtilities.dp(value);
               }
 
-              static int color(String key) {
+              static int color(int key) {
                   return org.telegram.ui.ActionBar.Theme.getColor(key);
               }
 
