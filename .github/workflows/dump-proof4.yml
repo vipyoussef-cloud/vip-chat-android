@@ -1,0 +1,52 @@
+name: Dump emulator proof 3
+
+on: workflow_dispatch
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the emulator proof artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: emulator-proof
+          run-id: 47576375980
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: proof
+
+      - name: Make small jpegs with ffmpeg
+        run: |
+          set -e
+          ls -l proof
+          for b in preview-header preview-player; do
+            ffmpeg -y -loglevel error -i "proof/$b.png" -q:v 4 "proof/$b.jpg"
+            ls -l "proof/$b.jpg"
+          done
+
+      - name: Put the jpegs where they can be fetched
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -e
+          for b in preview-header preview-player; do
+            test -f "proof/$b.jpg"
+            python3 - "$b" <<'PYBODY'
+          import base64, json, os, sys
+          b = sys.argv[1]
+          with open("proof/%s.jpg" % b, "rb") as f:
+              data = base64.b64encode(f.read()).decode()
+          body = {"message": "proof: " + b, "content": data}
+          with open("/tmp/body.json", "w") as f:
+              json.dump(body, f)
+          print("body bytes", os.path.getsize("/tmp/body.json"))
+          PYBODY
+            curl -s -X PUT -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" \
+              --data-binary @/tmp/body.json "https://api.github.com/repos/$REPO/contents/proof/$b.jpg" | head -c 300
+            echo
+          done
+          echo DONE
