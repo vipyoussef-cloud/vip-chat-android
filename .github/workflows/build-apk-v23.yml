@@ -1779,7 +1779,11 @@ jobs:
           echo '--- glass ---'
           grep -n 'VipHeaderGlass.attach\|class VipHeaderGlass' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -4
           grep -n 'public static boolean canBlurChat\|public static boolean chatBlurEnabled' TMessagesProj/src/main/java/org/telegram/messenger/SharedConfig.java | head -4
-          grep -n 'uD835' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -2
+          if grep -q 'uD835' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java; then
+              echo 'FAIL: mathematical alphanumerics still in the header title'
+              exit 1
+          fi
+          echo 'ok: no mathematical alphanumerics in the header title'
           grep -n 'vipDrawerSwitchAccount\|vipDrawerOpenSettings\|vipDrawerAddAccount\|vipDrawerToggleTheme' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -6
 
       - name: Task graph check
