@@ -278,7 +278,7 @@ jobs:
           # buildSrc TelegramBuildAppPlugin computes versionCode = APP_VERSION_CODE * 10 + abiDigit (afat = 9),
           # so 7408 gives 74089.
           patch("gradle.properties", [
-              ("APP_VERSION_CODE=7408", "APP_VERSION_CODE=7409", "versionCode base 7408 -> 7409 (APK versionCode 74089 -> 74099)"),
+              ("APP_VERSION_CODE=7407", "APP_VERSION_CODE=7409", "versionCode base 7407 -> 7409 (APK versionCode 74079 -> 74099)"),
           ])
 
           # ---- pass 4: mini player pill on the chat list, driven by the real MediaController
