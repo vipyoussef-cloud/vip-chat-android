@@ -1227,7 +1227,7 @@ jobs:
               "video layer detached with the chat list")
           _insert_once(dialogs_path,
               "    public void onResume() {",
-              "    public void onResume() {\n        VipVideoBackground.attach((android.view.ViewGroup) contentView);\n        VipVideoBackground.resume();",
+              "    public void onResume() {\n        VipVideoBackground.attach((android.view.ViewGroup) fragmentView);\n        VipVideoBackground.resume();",
               "video layer resumes with the chat list")
           _insert_once(dialogs_path,
               "    public void onPause() {",
