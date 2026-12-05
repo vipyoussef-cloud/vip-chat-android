@@ -1,0 +1,43 @@
+name: Dump emulator proof 4
+
+on: workflow_dispatch
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the emulator proof artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: emulator-proof
+          run-id: 47576375980
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: proof
+
+      - name: Put the screenshots where they can be fetched
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -e
+          ls -l proof
+          for b in preview-header preview-player; do
+            test -f "proof/$b.png"
+            python3 - "$b" <<'PYBODY'
+          import base64, json, os, sys
+          b = sys.argv[1]
+          with open("proof/%s.png" % b, "rb") as f:
+              data = base64.b64encode(f.read()).decode()
+          with open("/tmp/body.json", "w") as f:
+              json.dump({"message": "proof: " + b, "content": data}, f)
+          print("body bytes", os.path.getsize("/tmp/body.json"))
+          PYBODY
+            curl -s -X PUT -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" \
+              --data-binary @/tmp/body.json "https://api.github.com/repos/$REPO/contents/proof/$b.png" | head -c 200
+            echo
+          done
+          echo DONE
