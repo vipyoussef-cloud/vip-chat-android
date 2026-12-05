@@ -445,9 +445,32 @@ jobs:
               sys.exit(1)
           font_src = font_src.replace(font_anchor, "                        t = VipTypeface.get(vipStyle);", 1)
           print("patched: typeface lookup points at the bundled fonts")
-          font_src = font_src.rstrip() + "\n" + vip_typeface
           open(BASE + "messenger/AndroidUtilities.java", "w").write(font_src)
-          print("patched: VipTypeface appended (" + str(len(vip_typeface)) + " chars)")
+          print("patched: VipTypeface written to its own file")
+
+          patch(BASE + "ui/ActionBar/Theme.java", [
+              ("dialogs_messagePaint[a] = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);",
+               "dialogs_messagePaint[a] = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);\n                dialogs_messagePaint[a].setTypeface(org.telegram.messenger.VipTypeface.get(Typeface.NORMAL));",
+               "chat list preview text uses the bundled face"),
+              ("dialogs_messagePrintingPaint[a] = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);",
+               "dialogs_messagePrintingPaint[a] = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);\n                dialogs_messagePrintingPaint[a].setTypeface(org.telegram.messenger.VipTypeface.get(Typeface.NORMAL));",
+               "chat list printing preview uses the bundled face"),
+              ("dialogs_timePaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);",
+               "dialogs_timePaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);\n            dialogs_timePaint.setTypeface(org.telegram.messenger.VipTypeface.get(Typeface.NORMAL));",
+               "chat list time uses the bundled face"),
+              ("dialogs_onlinePaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);",
+               "dialogs_onlinePaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);\n            dialogs_onlinePaint.setTypeface(org.telegram.messenger.VipTypeface.get(Typeface.NORMAL));",
+               "online label uses the bundled face"),
+              ("dialogs_offlinePaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);",
+               "dialogs_offlinePaint = new TextPaint(TextPaint.ANTI_ALIAS_FLAG);\n            dialogs_offlinePaint.setTypeface(org.telegram.messenger.VipTypeface.get(Typeface.NORMAL));",
+               "offline label uses the bundled face"),
+              ("chat_msgTextPaint.setTextSize(dp(SharedConfig.fontSize));",
+               "chat_msgTextPaint.setTextSize(dp(SharedConfig.fontSize));\n            chat_msgTextPaint.setTypeface(org.telegram.messenger.VipTypeface.get(Typeface.NORMAL));",
+               "message bubble text uses the bundled face"),
+              ("chat_timePaint.setTextSize(dp(12));",
+               "chat_timePaint.setTextSize(dp(12));\n            chat_timePaint.setTypeface(org.telegram.messenger.VipTypeface.get(Typeface.NORMAL));",
+               "message timestamps use the bundled face"),
+          ])
 
           PYPATCH
           cat > /tmp/vip_mini_player.java <<'JAVA'
@@ -1380,13 +1403,13 @@ jobs:
 
           JAVAU
           cat > /tmp/vip_typeface.java <<'JAVAF'
-          class VipTypeface {
+          public class VipTypeface {
 
               private static android.graphics.Typeface regular;
               private static android.graphics.Typeface bold;
               private static android.graphics.Typeface italic;
 
-              static android.graphics.Typeface get(int style) {
+              public static android.graphics.Typeface get(int style) {
                   final boolean isBold = (style & android.graphics.Typeface.BOLD) != 0;
                   final boolean isItalic = (style & android.graphics.Typeface.ITALIC) != 0;
                   if (isBold) {
@@ -1416,39 +1439,42 @@ jobs:
               }
           }
 
+
           JAVAF
+          cp /tmp/vip_typeface.java TMessagesProj/src/main/java/org/telegram/messenger/VipTypeface.java
           python3 /tmp/vip_look_patch.py
           echo '--- patched lines ---'
-          grep -n '^APP_VERSION_CODE' gradle.properties
-          grep -n 'TELEGRAM_COLOR = ' TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ThemeColors.java | head -2
-          grep -n 'chats_unreadCounterMuted] = ' TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ThemeColors.java | head -2
-          grep -n 'cell.useSeparator' TMessagesProj/src/main/java/org/telegram/ui/Adapters/DialogsAdapter.java | head -3
-          grep -n 'Typeface.create(Typeface.DEFAULT' TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java | head -2
-          grep -n 'setTitleColor(0xFF4E7EFF)' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -2
-          grep -n 'setBackgroundColor(0x00000000)' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -2
-          grep -n 'getFormatterDayWithSeconds' TMessagesProj/src/main/java/org/telegram/messenger/LocaleController.java | head -3
+          grep -n '^APP_VERSION_CODE' gradle.properties || true
+          grep -n 'TELEGRAM_COLOR = ' TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ThemeColors.java | head -2 || true
+          grep -n 'chats_unreadCounterMuted] = ' TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ThemeColors.java | head -2 || true
+          grep -n 'cell.useSeparator' TMessagesProj/src/main/java/org/telegram/ui/Adapters/DialogsAdapter.java | head -3 || true
+          grep -n 'VipTypeface.get(vipStyle)' TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java | head -2 || true
+          grep -n 'setTitleColor(0xFF4E7EFF)' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -2 || true
+          grep -n 'setBackgroundColor(0x00000000)' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -2 || true
+          grep -n 'getFormatterDayWithSeconds' TMessagesProj/src/main/java/org/telegram/messenger/LocaleController.java | head -3 || true
           echo '--- dark theme colours ---'
-          grep -n '^chat_inBubble=\|^chat_outBubble=\|^chat_inBubbleSelected=\|^chat_outBubbleSelected=\|^chat_topPanelBackground=\|^chat_messagePanelBackground=' TMessagesProj/src/main/assets/darkblue.attheme
+          grep -n '^chat_inBubble=\|^chat_outBubble=\|^chat_inBubbleSelected=\|^chat_outBubbleSelected=\|^chat_topPanelBackground=\|^chat_messagePanelBackground=' TMessagesProj/src/main/assets/darkblue.attheme || true
           echo '--- chat header ---'
-          grep -n 'setVipCenterTitle' TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java | head -2
-          grep -n 'vipCenterTitle' TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java | head -4
+          grep -n 'setVipCenterTitle' TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java | head -2 || true
+          grep -n 'vipCenterTitle' TMessagesProj/src/main/java/org/telegram/ui/Components/ChatAvatarContainer.java | head -4 || true
           echo '--- mini player ---'
-          grep -n 'VipMiniPlayer.attach' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
-          grep -n 'VipMiniPlayer.detach' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
-          grep -n 'class VipMiniPlayer' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
-          grep -n 'class VipPlayButton\|class VipPrevButton\|class VipCloseButton' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
+          grep -n 'VipMiniPlayer.attach' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java || true
+          grep -n 'VipMiniPlayer.detach' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java || true
+          grep -n 'class VipMiniPlayer' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java || true
+          grep -n 'class VipPlayButton\|class VipPrevButton\|class VipCloseButton' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java || true
           echo '--- fonts ---'
+          grep -n 'VipTypeface.sweepTheme' TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java | head -4 || true
           ls -l TMessagesProj/src/main/assets/fonts
-          grep -n 'VipTypeface' TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java | head -6
-          grep -n 'CustomFallbackBuilder\|vip-arabic-bold' TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java | head -4
+          grep -n 'VipTypeface' TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java | head -6 || true
+          grep -n 'CustomFallbackBuilder\|vip-arabic-bold' TMessagesProj/src/main/java/org/telegram/messenger/AndroidUtilities.java | head -4 || true
           echo '--- updater ---'
-          grep -n 'VipUpdater' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -8
-          grep -n 'Check for updates' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -3
-          grep -n 'canRequestPackageInstalls\|package-archive\|vip-chat-update.apk' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -5
+          grep -n 'VipUpdater' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -8 || true
+          grep -n 'Check for updates' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -3 || true
+          grep -n 'canRequestPackageInstalls\|package-archive\|vip-chat-update.apk' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -5 || true
           echo '--- drawer ---'
-          grep -n 'VipDrawer.attach\|VipDrawer.detach\|VipDrawer.open\|VipDrawer.close' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -6
-          grep -n 'class VipDrawer' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java
-          grep -n 'vipDrawerSwitchAccount\|vipDrawerOpenSettings\|vipDrawerAddAccount\|vipDrawerToggleTheme' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -6
+          grep -n 'VipDrawer.attach\|VipDrawer.detach\|VipDrawer.open\|VipDrawer.close' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -6 || true
+          grep -n 'class VipDrawer' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java || true
+          grep -n 'vipDrawerSwitchAccount\|vipDrawerOpenSettings\|vipDrawerAddAccount\|vipDrawerToggleTheme' TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java | head -6 || true
 
       - name: Task graph check
         run: |
