@@ -341,13 +341,10 @@ jobs:
                           }
                       }
                   });
-                  try {
-                      org.telegram.messenger.NotificationCenter.getInstance(account).addObserver(player,
-                              org.telegram.messenger.NotificationCenter.messagePlayingDidStart,
-                              org.telegram.messenger.NotificationCenter.messagePlayingPlayStateChanged,
-                              org.telegram.messenger.NotificationCenter.messagePlayingDidReset);
-                  } catch (Exception ignore) {
-                  }
+                  org.telegram.messenger.NotificationCenter center = org.telegram.messenger.NotificationCenter.getInstance(account);
+                  center.addObserver(player, org.telegram.messenger.NotificationCenter.messagePlayingDidStart);
+                  center.addObserver(player, org.telegram.messenger.NotificationCenter.messagePlayingPlayStateChanged);
+                  center.addObserver(player, org.telegram.messenger.NotificationCenter.messagePlayingDidReset);
                   player.refresh();
               }
 
@@ -356,13 +353,10 @@ jobs:
                   if (player == null) {
                       return;
                   }
-                  try {
-                      org.telegram.messenger.NotificationCenter.getInstance(player.account).removeObserver(player,
-                              org.telegram.messenger.NotificationCenter.messagePlayingDidStart,
-                              org.telegram.messenger.NotificationCenter.messagePlayingPlayStateChanged,
-                              org.telegram.messenger.NotificationCenter.messagePlayingDidReset);
-                  } catch (Exception ignore) {
-                  }
+                  org.telegram.messenger.NotificationCenter center = org.telegram.messenger.NotificationCenter.getInstance(player.account);
+                  center.removeObserver(player, org.telegram.messenger.NotificationCenter.messagePlayingDidStart);
+                  center.removeObserver(player, org.telegram.messenger.NotificationCenter.messagePlayingPlayStateChanged);
+                  center.removeObserver(player, org.telegram.messenger.NotificationCenter.messagePlayingDidReset);
               }
 
               private VipMiniPlayer(android.content.Context context, int account) {
