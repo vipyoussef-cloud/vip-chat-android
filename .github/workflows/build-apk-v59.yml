@@ -1,0 +1,764 @@
+name: Build APK (arm64, look pass 29, his iOS patch only, versionCode 74429)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Environment before
+        run: |
+          df -h /
+          free -m
+          nproc
+          ls /usr/local/lib/android/sdk 2>/dev/null || echo "no sdk dir"
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/lib/node_modules /usr/share/swift || true
+          sudo apt-get clean || true
+          df -h /
+
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Disk after checkout
+        run: |
+          df -h /
+          du -sh . || true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK setup
+        run: |
+          SDK_ROOT=/usr/local/lib/android/sdk
+          echo "sdk.dir=$SDK_ROOT" > local.properties
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDK_BIN=$(ls -d $SDK_ROOT/cmdline-tools/*/bin 2>/dev/null | head -1)
+          if [ -z "$SDK_BIN" ]; then echo "no cmdline-tools found"; exit 1; fi
+          echo "$SDK_BIN" >> "$GITHUB_PATH"
+          yes | "$SDK_BIN/sdkmanager" --licenses > /dev/null || true
+          "$SDK_BIN/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+          df -h /
+
+      - name: Apply app credentials from secrets
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          APP_HASH: ${{ secrets.APP_HASH }}
+        run: |
+          set -euo pipefail
+          f=TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+          if [ -z "${APP_ID:-}" ] || [ -z "${APP_HASH:-}" ]; then
+            echo "::warning::APP_ID/APP_HASH secrets not set - building with the upstream public keys"
+            echo "CREDENTIALS=upstream" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          python3 - "$f" <<'PY'
+          import os, re, sys
+          path = sys.argv[1]
+          app_id = os.environ["APP_ID"].strip()
+          app_hash = os.environ["APP_HASH"].strip()
+          src = open(path).read()
+          src, n1 = re.subn(r'public static int APP_ID = \d+;', 'public static int APP_ID = %s;' % app_id, src)
+          src, n2 = re.subn(r'public static String APP_HASH = "[0-9a-fA-F]+";', 'public static String APP_HASH = "%s";' % app_hash, src)
+          open(path, 'w').write(src)
+          print("patched APP_ID:", n1, "APP_HASH:", n2)
+          PY
+          echo "CREDENTIALS=own" >> "$GITHUB_ENV"
+          echo "credentials applied from repository secrets"
+
+      - name: Apply the Youssef launcher art and label
+        run: |
+          set -euo pipefail
+          python3 -c "import PIL" 2>/dev/null || python3 -m pip install --quiet pillow || python3 -m pip install --quiet --break-system-packages pillow
+          python3 -c "import PIL; print('pillow', PIL.__version__)"
+          base64 -d TMessagesProj/config/vip-art-icon.b64 > /tmp/vip-art-icon.png
+          base64 -d TMessagesProj/config/vip-art-fg.b64 > /tmp/vip-art-fg.png
+          ls -l /tmp/vip-art-icon.png /tmp/vip-art-fg.png
+          python3 - <<'PYICON'
+          import io, os
+          from PIL import Image
+          RES = "TMessagesProj/src/main/res"
+          icon = Image.open("/tmp/vip-art-icon.png").convert("RGB")
+          fg = Image.open("/tmp/vip-art-fg.png").convert("RGBA")
+          dens = [("mdpi", 1), ("hdpi", 1.5), ("xhdpi", 2), ("xxhdpi", 3), ("xxxhdpi", 4)]
+          for name, mult in dens:
+              d = RES + "/mipmap-" + name
+              if not os.path.isdir(d):
+                  os.makedirs(d)
+              s = int(round(48 * mult))
+              im = icon.resize((s, s), Image.LANCZOS)
+              im.save(d + "/ic_launcher.png", optimize=True)
+              im.save(d + "/ic_launcher_round.png", optimize=True)
+              f = fg.resize((int(round(108 * mult)), int(round(108 * mult))), Image.LANCZOS)
+              f.save(d + "/ic_launcher_foreground.png", optimize=True)
+              print("icons:", name, s)
+          anydpi = RES + "/mipmap-anydpi-v26"
+          if not os.path.isdir(anydpi):
+              os.makedirs(anydpi)
+          adaptive = ('<?xml version="1.0" encoding="utf-8"?>\n'
+                      '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                      '    <background android:drawable="@color/vip_icon_bg" />\n'
+                      '    <foreground android:drawable="@mipmap/ic_launcher_foreground" />\n'
+                      '</adaptive-icon>\n')
+          for n in ("ic_launcher.xml", "ic_launcher_round.xml"):
+              io.open(anydpi + "/" + n, "w", encoding="utf-8").write(adaptive)
+          print("adaptive icon xml: black background + the art as foreground")
+          from PIL import ImageDraw
+          for name, mult in dens:
+              s = int(round(48 * mult))
+              a = icon.resize((s, s), Image.LANCZOS).convert("RGBA")
+              m = Image.new("L", (s, s), 0)
+              ImageDraw.Draw(m).ellipse((0, 0, s - 1, s - 1), fill=255)
+              a.putalpha(m)
+              a.save(RES + "/mipmap-" + name + "/vip_avatar.png", optimize=True)
+          print("circular avatar written from the same art")
+          # the standalone module owns the icons the manifest really points at
+          SRA = "TMessagesProj_AppStandalone/src/main/res"
+          sa_names = ["ic_launcher_sa", "icon_3_launcher_sa", "icon_4_launcher_sa", "icon_5_launcher_sa", "icon_6_launcher_sa"]
+          for dname, mult in dens:
+              d = SRA + "/mipmap-" + dname
+              if not os.path.isdir(d):
+                  os.makedirs(d)
+              s = int(round(48 * mult))
+              im = icon.resize((s, s), Image.LANCZOS)
+              for n in sa_names:
+                  im.save(d + "/" + n + ".png", optimize=True)
+              f2 = fg.resize((int(round(108 * mult)), int(round(108 * mult))), Image.LANCZOS)
+              f2.save(d + "/icon_foreground_sa.png", optimize=True)
+              print("standalone icons:", dname, s)
+          anydpi2 = SRA + "/mipmap-anydpi-v26"
+          if not os.path.isdir(anydpi2):
+              os.makedirs(anydpi2)
+          for n in sa_names:
+              io.open(anydpi2 + "/" + n + ".xml", "w", encoding="utf-8").write(adaptive)
+          print("standalone adaptive icons rewritten:", " ".join(sa_names))
+          cpath = RES + "/values/vip_icon_colors.xml"
+          if os.path.exists(cpath):
+              existing = io.open(cpath, encoding="utf-8").read()
+          else:
+              existing = '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n</resources>\n'
+          if 'name="vip_icon_bg"' not in existing:
+              existing = existing.replace("</resources>", '    <color name="vip_icon_bg">#000000</color>\n</resources>', 1)
+              io.open(cpath, "w", encoding="utf-8").write(existing)
+          print("vip_icon_bg = #000000")
+          LABEL = "\U0001D418\U0001D428\U0001D42E\U0001D42C\U0001D42C\U0001D41E\U0001D41F"
+          lab = RES + "/values/vip_launcher_label.xml"
+          io.open(lab, "w", encoding="utf-8").write(
+              '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="vip_launcher_label">'
+              + LABEL + '</string>\n</resources>\n')
+          print("launcher label written, codepoints:", " ".join("U+%04X" % ord(c) for c in LABEL))
+          # point the standalone application label at it (one line to switch back to Youssef)
+          man = "TMessagesProj/config/release/AndroidManifest_standalone.xml"
+          msrc = io.open(man, encoding="utf-8").read()
+          if 'android:label="@string/vip_launcher_label"' not in msrc:
+              if msrc.count('android:label="@string/AppName"') != 1:
+                  raise SystemExit("FAIL: label anchor count " + str(msrc.count('android:label="@string/AppName"')))
+              msrc = msrc.replace('android:label="@string/AppName"', 'android:label="@string/vip_launcher_label"', 1)
+              io.open(man, "w", encoding="utf-8").write(msrc)
+          print("patched: standalone manifest label -> @string/vip_launcher_label")
+          PYICON
+          grep -n 'vip_launcher_label' TMessagesProj/config/release/AndroidManifest_standalone.xml
+          cat TMessagesProj/src/main/res/values/vip_launcher_label.xml
+          echo "preset launcher aliases left in the manifest: $(grep -c 'VipIconHeart' TMessagesProj/src/main/AndroidManifest.xml || true)"
+          if grep -q 'vip_icon_bg">' TMessagesProj/src/main/res/values/vip_icon_colors.xml; then echo 'ok: vip_icon_bg colour present'; else echo 'note: vip_icon_bg colour missing'; fi
+          ls -l TMessagesProj/src/main/res/mipmap-xxxhdpi/ic_launcher.png TMessagesProj/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png
+
+      - name: Version bump for this build
+        run: |
+          set -euo pipefail
+          # Plumbing only, not a look patch: his step expects APP_VERSION_CODE to already be 7441.
+          # buildSrc TelegramBuildAppPlugin computes versionCode = APP_VERSION_CODE * 10 + abiDigit (afat = 9).
+          python3 - <<'PYBUMP'
+          import io, sys
+          p = 'gradle.properties'
+          s = io.open(p, encoding='utf-8').read()
+          if 'APP_VERSION_CODE=7407' not in s:
+              print('FAIL: versionCode anchor 7407 missing')
+              sys.exit(1)
+          io.open(p, 'w', encoding='utf-8').write(s.replace('APP_VERSION_CODE=7407', 'APP_VERSION_CODE=7441', 1))
+          print('patched: versionCode base 7407 -> 7441 (APK 74419 -> 74429 after his step)')
+          PYBUMP
+          grep -n '^APP_VERSION_CODE' gradle.properties
+
+      - name: Look pass 29, iOS look (colours, bubbles, clean and translucent)
+        run: |
+          python3 - <<'PY29'
+          import io, re, sys
+
+          BASE = "TMessagesProj/src/main/java/org/telegram/"
+
+          def rd(p):
+              return io.open(p, encoding="utf-8").read()
+
+          def wr(p, s):
+              io.open(p, "w", encoding="utf-8").write(s)
+
+          def signed(h):
+              v = int(h, 16) & 0xFFFFFFFF
+              return v - 0x100000000 if v >= 0x80000000 else v
+
+          def swap_all(path, old, new, label):
+              s = rd(path)
+              n = s.count(old)
+              if n == 0:
+                  print("NOTE not found: " + label)
+                  return
+              wr(path, s.replace(old, new))
+              print("patched: %s (%d)" % (label, n))
+
+          # ---- 1. one accent everywhere: iOS system blue
+          IOS_BLUE = "0xFF007AFF"
+          swap_all(BASE + "ui/ActionBar/ThemeColors.java", "TELEGRAM_COLOR = 0xFF4E7EFF;", "TELEGRAM_COLOR = " + IOS_BLUE + ";", "accent: theme colour")
+          for old in ("0xFF4E7EFF", "0xFF6FA8FF"):
+              swap_all(BASE + "ui/DialogsActivity.java", old, IOS_BLUE, "accent in header, card, drawer (" + old + ")")
+          swap_all(BASE + "ui/Components/AudioPlayerAlert.java", "BLUE = 0xFF3B82F6;", "BLUE = " + IOS_BLUE + ";", "accent: player sheet")
+          swap_all(BASE + "ui/Components/AudioPlayerAlert.java", "BLUE_SOFT = 0xFFE3ECFF;", "BLUE_SOFT = 0xFFE5F1FF;", "accent: player soft blue")
+
+          # ---- 2. dark theme: true black, iOS greys, iOS blue bubbles
+          def set_attheme(path, mapping):
+              src = rd(path)
+              for key, hexv in mapping.items():
+                  val = signed(hexv)
+                  pat = re.compile(r"(?m)^" + re.escape(key) + r"=.*$")
+                  if pat.search(src):
+                      src = pat.sub(key + "=" + str(val), src, count=1)
+                      print("patched theme: %s -> %s" % (key, hexv))
+                  else:
+                      src = src.rstrip("\n") + "\n" + key + "=" + str(val) + "\n"
+                      print("added theme: %s = %s" % (key, hexv))
+              wr(path, src)
+
+          set_attheme("TMessagesProj/src/main/assets/darkblue.attheme", {
+              "windowBackgroundWhite": "FF000000",
+              "windowBackgroundGray": "FF1C1C1E",
+              "chat_inBubble": "FF262629",
+              "chat_inBubbleSelected": "FF3A3A3C",
+              "chat_outBubble": "FF0A84FF",
+              "chat_outBubbleSelected": "FF0A70DB",
+              "chat_topPanelBackground": "FF1C1C1E",
+              "chat_messagePanelBackground": "FF1C1C1E",
+              "chat_messageTextOut": "FFFFFFFF",
+          })
+
+          # ---- 3. light theme: iOS grey background, grey incoming, blue outgoing
+          def set_default(path, mapping):
+              src = rd(path)
+              for key, hexv in mapping.items():
+                  pat = re.compile(r"defaultColors\[key_" + re.escape(key) + r"\]\s*=\s*0x[0-9a-fA-F]+;")
+                  if pat.search(src):
+                      src = pat.sub("defaultColors[key_" + key + "] = 0x" + hexv + ";", src, count=1)
+                      print("patched light: %s -> %s" % (key, hexv))
+                  else:
+                      print("NOTE light colour not found: " + key)
+              wr(path, src)
+
+          set_default(BASE + "ui/ActionBar/ThemeColors.java", {
+              "windowBackgroundGray": "FFF2F2F7",
+              "chat_inBubble": "FFE9E9EB",
+              "chat_inBubbleSelected": "FFD9D9DD",
+              "chat_outBubble": "FF007AFF",
+              "chat_outBubbleSelected": "FF0A6BDB",
+              "chat_messageTextOut": "FFFFFFFF",
+              "chat_messageLinkOut": "FFFFFFFF",
+              "chat_outSentCheck": "FFFFFFFF",
+              "chat_outSentCheckRead": "FFFFFFFF",
+              "chat_outTimeText": "FFD6E8FF",
+          })
+
+          # ---- 4. rounder bubbles
+          p = BASE + "messenger/SharedConfig.java"
+          s = rd(p)
+          pat = re.compile(r'(bubbleRadius\s*=\s*[A-Za-z_.()]+\.getInt\("bubbleRadius",\s*)\d+')
+          if pat.search(s):
+              wr(p, pat.sub(lambda m: m.group(1) + "20", s, count=1))
+              print("patched: bubble radius 20")
+          else:
+              print("NOTE bubble radius anchor not found, left as it was")
+
+          # ---- 5. versionCode so the update installs over pass 28
+          p = "gradle.properties"
+          s = rd(p)
+          if "APP_VERSION_CODE=7441" in s:
+              wr(p, s.replace("APP_VERSION_CODE=7441", "APP_VERSION_CODE=7442", 1))
+              print("patched: versionCode base 7441 -> 7442 (APK 74429)")
+          else:
+              print("NOTE versionCode anchor not found")
+
+          # ---- checks
+          assert IOS_BLUE in rd(BASE + "ui/ActionBar/ThemeColors.java"), "accent not applied"
+          assert "0xFF4E7EFF" not in rd(BASE + "ui/DialogsActivity.java"), "old accent still in DialogsActivity"
+          print("verified: iOS look pass applied")
+          PY29
+      - name: Switch off the stock update check
+        run: |
+          python3 - <<'PY'
+          import io
+          path = "TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java"
+          src = io.open(path, encoding="utf-8").read()
+          anchor = "        final TLRPC.TL_help_getAppUpdate req = new TLRPC.TL_help_getAppUpdate();"
+          if "VIP: stock Telegram update check is off" in src:
+              print("updater: already off")
+          elif src.count(anchor) == 1:
+              ins = ("        // VIP: stock Telegram update check is off, our own updater reads the GitHub release feed\n"
+                     "        if (true) {\n"
+                     "            return;\n"
+                     "        }\n")
+              io.open(path, "w", encoding="utf-8").write(src.replace(anchor, ins + anchor, 1))
+              print("updater: stock help.getAppUpdate check switched off")
+          else:
+              print("updater: anchor found " + str(src.count(anchor)) + " times, left untouched")
+          PY
+
+
+      - name: Task graph check
+        run: |
+          chmod +x gradlew
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone -Pandroid.injected.build.abi=arm64-v8a --dry-run --no-daemon > /tmp/dryrun.log 2>&1 || true
+          grep -i "afat\|package\|assemble\|apk" /tmp/dryrun.log | head -60 > /tmp/dryrun.txt || true
+          cat /tmp/dryrun.txt
+
+      - name: Start resource monitor
+        run: |
+          nohup bash -c 'while true; do echo "$(date +%T) mem_used=$(free -m | awk "/Mem/{print \$3}")MB disk_free=$(df -h / | awk "NR==2{print \$4}")" >> /tmp/monitor.log; sleep 20; done' > /dev/null 2>&1 &
+
+      - name: Build arm64 APK
+        run: |
+          START=$(date +%s)
+          set +e
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone -Pandroid.injected.build.abi=arm64-v8a -Pandroid.injected.testOnly=false --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
+          RC=${PIPESTATUS[0]}
+          SECONDS_USED=$(( $(date +%s) - START ))
+          echo "gradle exit code: $RC"
+          echo "build seconds: $SECONDS_USED"
+          echo "GRADLE_RC=$RC" >> "$GITHUB_ENV"
+          echo "BUILD_SECONDS=$SECONDS_USED" >> "$GITHUB_ENV"
+          exit $RC
+
+      - name: Ensure the APK installs (clear test-only flag, re-sign, verify)
+        run: |
+          set -euo pipefail
+          APK=TMessagesProj_AppStandalone/build/intermediates/apk/afat/standalone/app.apk
+          test -f "$APK"
+          BT=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/* 2>/dev/null | tail -1)
+          echo "build-tools: $BT"
+          STORE_PASS=$(grep -m1 '^RELEASE_STORE_PASSWORD=' gradle.properties | cut -d= -f2- || true)
+          KEY_PASS=$(grep -m1 '^RELEASE_KEY_PASSWORD=' gradle.properties | cut -d= -f2- || true)
+          ALIAS=$(grep -m1 '^RELEASE_KEY_ALIAS=' gradle.properties | cut -d= -f2- || true)
+          python3 - "$APK" <<'PY' | tee /tmp/testonly.txt
+          import sys, zipfile, struct
+
+          apk = sys.argv[1]
+          work = apk + ".patched"
+
+          def u16(b, o):
+              return struct.unpack_from("<H", b, o)[0]
+
+          def u32(b, o):
+              return struct.unpack_from("<I", b, o)[0]
+
+          def read_pool(b, off):
+              hs = u16(b, off + 2)
+              size = u32(b, off + 4)
+              count = u32(b, off + 8)
+              flags = u32(b, off + 16)
+              strings_start = u32(b, off + 20)
+              utf8 = bool(flags & (1 << 8))
+              offs = [u32(b, off + 28 + 4 * i) for i in range(count)]
+              base = off + strings_start
+              out = []
+              for so in offs:
+                  p = base + so
+                  if utf8:
+                      n = b[p]; p += 1
+                      if n & 0x80:
+                          n = ((n & 0x7f) << 8) | b[p]; p += 1
+                      n2 = b[p]; p += 1
+                      if n2 & 0x80:
+                          n2 = ((n2 & 0x7f) << 8) | b[p]; p += 1
+                      out.append(b[p:p + n].decode("utf-8", "replace"))
+                  else:
+                      n = u16(b, p); p += 2
+                      if n & 0x8000:
+                          n = ((n & 0x7fff) << 16) | u16(b, p); p += 2
+                      out.append(b[p:p + 2 * n].decode("utf-16-le", "replace"))
+              return out
+
+          def patch_manifest(mf):
+              if u16(mf, 0) != 0x0003:
+                  return None
+              total = u32(mf, 4)
+              o = u16(mf, 2)
+              strings = None
+              while o + 8 <= total:
+                  t = u16(mf, o)
+                  hs = u16(mf, o + 2)
+                  sz = u32(mf, o + 4)
+                  if sz <= 0:
+                      break
+                  if t == 0x0001:
+                      strings = read_pool(mf, o)
+                  elif t == 0x0102 and strings is not None:
+                      ext = o + hs
+                      attr_start = u16(mf, ext + 8)
+                      attr_size = u16(mf, ext + 10)
+                      attr_count = u16(mf, ext + 12)
+                      for i in range(attr_count):
+                          a = ext + attr_start + i * attr_size
+                          name = u32(mf, a + 4)
+                          if name < len(strings) and strings[name] == "testOnly":
+                              dtype = mf[a + 15]
+                              data = u32(mf, a + 16)
+                              return a + 16, dtype, data
+                  o += sz
+              return None
+
+          zin = zipfile.ZipFile(apk)
+          mf = zin.read("AndroidManifest.xml")
+          found = patch_manifest(mf)
+          if not found:
+              print("RESULT: clean (no testOnly attribute in the merged manifest)")
+              sys.exit(0)
+          data_off, dtype, data = found
+          print("found testOnly attribute: type=%d data=%d" % (dtype, data))
+          if data == 0:
+              print("RESULT: clean (testOnly already false)")
+              sys.exit(0)
+          mf2 = bytearray(mf)
+          struct.pack_into("<I", mf2, data_off, 0)
+          mf2 = bytes(mf2)
+          check = patch_manifest(mf2)
+          if not check or check[2] != 0:
+              print("RESULT: failed (could not clear the flag)")
+              sys.exit(1)
+          zout = zipfile.ZipFile(work, "w")
+          for item in zin.infolist():
+              payload = mf2 if item.filename == "AndroidManifest.xml" else zin.read(item.filename)
+              zi = zipfile.ZipInfo(item.filename, item.date_time)
+              zi.compress_type = item.compress_type
+              zi.external_attr = item.external_attr
+              zi.internal_attr = item.internal_attr
+              zi.create_system = item.create_system
+              zout.writestr(zi, payload)
+          zout.close()
+          zin.close()
+          print("RESULT: patched")
+          PY
+          if grep -q 'RESULT: patched' /tmp/testonly.txt; then
+            "$BT/zipalign" -f -p 4 "$APK.patched" /tmp/aligned.apk
+            "$BT/apksigner" sign --ks TMessagesProj/config/release.keystore \
+              --ks-pass "pass:$STORE_PASS" --ks-key-alias "$ALIAS" --key-pass "pass:$KEY_PASS" \
+              --out /tmp/signed.apk /tmp/aligned.apk
+            cp /tmp/signed.apk "$APK"
+            echo "re-signed after clearing the test-only flag"
+          fi
+          if grep -q 'RESULT: failed' /tmp/testonly.txt; then
+            echo "could not clear the test-only flag"; exit 1
+          fi
+          echo "--- zipalign check ---"
+          "$BT/zipalign" -c -v 4 "$APK" | tail -3
+          echo "--- apksigner ---"
+          "$BT/apksigner" verify --print-certs "$APK" | head -6
+          echo "--- badging ---"
+          "$BT/aapt2" dump badging "$APK" | head -2
+          echo "--- final test-only check ---"
+          python3 - "$APK" <<'PY'
+          import sys, zipfile, struct
+          apk = sys.argv[1]
+          z = zipfile.ZipFile(apk)
+          mf = z.read("AndroidManifest.xml")
+          i = mf.find("testOnly".encode("utf-16-le"))
+          if i < 0:
+              print("testOnly: absent from manifest string pool")
+          else:
+              print("testOnly: present in manifest, boolean data follows the attribute record")
+          PY
+
+      - name: Verify the release APK carries no preview hook
+        run: |
+          set -euo pipefail
+          APK=TMessagesProj_AppStandalone/build/intermediates/apk/afat/standalone/app.apk
+          test -f "$APK"
+          echo "checking $APK"
+          COUNT=$(unzip -p "$APK" 'classes*.dex' | grep -a -c 'vip_section' || true)
+          COUNT2=$(unzip -p "$APK" 'classes*.dex' | grep -a -c 'vipPreviewFragment' || true)
+          COUNT=${COUNT:-x}
+          COUNT2=${COUNT2:-x}
+          if [ "$COUNT" = "x" ] || [ "$COUNT2" = "x" ]; then
+            echo "could not read classes from the APK"
+            exit 1
+          fi
+          echo "vip_section occurrences: $COUNT"
+          echo "vipPreviewFragment occurrences: $COUNT2"
+          if [ "$COUNT" != "0" ] || [ "$COUNT2" != "0" ]; then
+            echo "PREVIEW HOOK PRESENT IN THE RELEASE APK"
+            exit 1
+          fi
+          echo "OK: release APK has no preview hook"
+
+      - name: Verify the launcher label and icon on the built APK
+        run: |
+          set -euo pipefail
+          APK=TMessagesProj_AppStandalone/build/intermediates/apk/afat/standalone/app.apk
+          test -f "$APK"
+          BT=$(ls -d "${ANDROID_HOME:-/usr/local/lib/android/sdk}"/build-tools/* 2>/dev/null | tail -1)
+          "$BT/aapt2" dump badging "$APK" > /tmp/badging.txt || "$BT/aapt" dump badging "$APK" > /tmp/badging.txt
+          "$BT/aapt2" dump resources "$APK" > /tmp/res.txt 2>/dev/null || true
+          grep -a '^package:\|^application-label\|^application-icon' /tmp/badging.txt
+          echo "--- files the resource table puts under the launcher icon ---"
+          awk '/mipmap\/ic_launcher_sa$/{f=1} f&&/resource 0x/&&!/mipmap\/ic_launcher_sa$/{f=0} f' /tmp/res.txt | head -12
+          echo "--- files the resource table puts under the adaptive foreground ---"
+          awk '/mipmap\/ic_launcher_foreground$/{f=1} f&&/resource 0x/&&!/mipmap\/ic_launcher_foreground$/{f=0} f' /tmp/res.txt | head -12
+          echo "--- what the adaptive icon xml references ---"
+          for x in $(grep -a '^application-icon' /tmp/badging.txt | sed "s/.*:'\(.*\)'/\1/" | sort -u); do
+            case "$x" in
+              *.xml) unzip -p "$APK" "$x" > /tmp/adaptive.bin; echo "xml: $x"; tr -c '[:print:]' '\n' < /tmp/adaptive.bin | grep -a -E 'launcher|vip_icon|background|foreground' | head -8 ;;
+            esac
+          done
+          python3 - "$APK" <<'PYCHECK'
+          import io, re, subprocess, sys
+          from PIL import Image
+          apk = sys.argv[1]
+          LABEL = "\U0001D418\U0001D428\U0001D42E\U0001D42C\U0001D42C\U0001D41E\U0001D41F"
+          badging = io.open("/tmp/badging.txt", encoding="utf-8", errors="replace").read()
+          labels = re.findall(r"^application-label:'(.*)'$", badging, re.M)
+          print("labels in the APK:", labels)
+          if LABEL not in labels:
+              raise SystemExit("FAIL: the launcher label is not the requested string")
+          print("ok: launcher label is the requested decorated Youssef")
+
+          def section(name):
+              out = []
+              inside = False
+              for line in io.open("/tmp/res.txt", encoding="utf-8", errors="replace").read().splitlines():
+                  if ("mipmap/" + name) in line and "resource 0x" in line:
+                      inside = True
+                      continue
+                  if inside and "resource 0x" in line:
+                      inside = False
+                      continue
+                  if inside:
+                      m = re.search(r"\(file\) (res/\S+\.(?:png|xml))", line)
+                      if m:
+                          out.append(m.group(1))
+              return out
+
+          def art(d, fname):
+              p = "TMessagesProj_AppStandalone/src/main/res/mipmap-" + d + "/" + fname
+              return Image.open(p).convert("RGB").resize((48, 48), Image.LANCZOS)
+
+          def art_lib(d, fname):
+              p = "TMessagesProj/src/main/res/mipmap-" + d + "/" + fname
+              return Image.open(p).convert("RGB").resize((48, 48), Image.LANCZOS)
+
+          def compare(paths, refs, label):
+              matched = 0
+              checked = 0
+              for path in paths:
+                  data = subprocess.run(["unzip", "-p", apk, path], capture_output=True).stdout
+                  if path.endswith(".xml"):
+                      names = re.findall(rb"[ -~]{6,}", data)
+                      print("adaptive xml", path, "strings:", [n.decode("ascii", "replace") for n in names if b"launcher" in n or b"vip_icon" in n][:6])
+                      continue
+                  if not data.startswith(b"\x89PNG"):
+                      print("skip (not a png):", path)
+                      continue
+                  im = Image.open(io.BytesIO(data)).convert("RGB").resize((48, 48), Image.LANCZOS)
+                  best = None
+                  for name, g in refs.items():
+                      diff = sum(abs(a - b) for pa, pb in zip(im.getdata(), g.getdata()) for a, b in zip(pa, pb)) / float(48 * 48 * 3)
+                      if best is None or diff < best[1]:
+                          best = (name, diff)
+                  checked += 1
+                  print("apk icon", path, "closest art", best[0], "mean diff %.2f" % best[1])
+                  if best[1] < 12:
+                      matched += 1
+              print("%s: %d of %d pngs match the art" % (label, matched, checked))
+              return matched, checked
+
+          dens = ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi")
+          sa = section("ic_launcher_sa")
+          print("files under mipmap/ic_launcher_sa:", sa)
+          if not sa:
+              raise SystemExit("FAIL: the resource table has no files under mipmap/ic_launcher_sa")
+          m1, c1 = compare(sa, {("standalone " + d): art(d, "ic_launcher_sa.png") for d in dens}, "launcher icon")
+          if c1 < 2 or m1 < 2:
+              raise SystemExit("FAIL: the APK launcher icons are not the attached art (matched %d of %d)" % (m1, c1))
+          print("ok: the launcher icon the manifest points at is the attached art")
+
+          fg = section("ic_launcher_foreground")
+          print("files under mipmap/ic_launcher_foreground:", fg)
+          if fg:
+              m2, c2 = compare(fg, {("library " + d): art_lib(d, "ic_launcher_foreground.png") for d in dens}, "adaptive foreground")
+              if c2 >= 2 and m2 < 2:
+                  raise SystemExit("FAIL: the adaptive foreground is not the attached art (matched %d of %d)" % (m2, c2))
+              print("ok: the adaptive foreground is the attached art")
+          else:
+              print("note: no adaptive foreground entries in the resource table")
+          PYCHECK
+
+
+      - name: Write build summary
+        if: always()
+        run: |
+          {
+            echo "## Build report"
+            echo ""
+            echo "- gradle exit code: ${GRADLE_RC:-unknown}"
+            echo "- gradle build seconds: ${BUILD_SECONDS:-unknown}"
+            echo "- credentials: ${CREDENTIALS:-unknown}"
+            echo ""
+            echo "### Disk and memory"
+            echo '```'
+            df -h /
+            free -m
+            echo "--- last monitor lines ---"
+            tail -3 /tmp/monitor.log 2>/dev/null || echo "no monitor log"
+            echo "--- peak memory used (MB) ---"
+            awk '{for(i=1;i<=NF;i++) if($i ~ /^mem_used=/){gsub("mem_used=","",$i); gsub("MB","",$i); if($i+0>m) m=$i+0}} END{print m}' /tmp/monitor.log 2>/dev/null || echo "n/a"
+            echo '```'
+            echo ""
+            echo "### APK and AAB files anywhere in the tree"
+            echo '```'
+            find . \( -name '*.apk' -o -name '*.aab' \) -exec ls -la {} \; 2>/dev/null | head -20 || echo "none found"
+            echo '```'
+            echo ""
+            echo "### APK hashes and signature"
+            echo '```'
+            for f in $(find . -name '*.apk' 2>/dev/null); do
+              echo "file: $f"
+              sha256sum "$f"
+              APKSIGNER=$(ls /usr/local/lib/android/sdk/build-tools/*/apksigner 2>/dev/null | head -1)
+              if [ -n "$APKSIGNER" ]; then
+                "$APKSIGNER" verify --print-certs "$f" 2>&1 | head -5 || true
+              else
+                echo "no apksigner"
+              fi
+              AAPT=$(ls /usr/local/lib/android/sdk/build-tools/*/aapt2 2>/dev/null | head -1)
+              if [ -n "$AAPT" ]; then
+                "$AAPT" dump badging "$f" 2>&1 | head -1 || true
+              fi
+            done
+            echo '```'
+            echo ""
+            echo "### Standalone module outputs"
+            echo '```'
+            ls -laR TMessagesProj_AppStandalone/build/outputs 2>/dev/null | head -60 || echo "no outputs dir"
+            echo '```'
+            echo ""
+            echo "### Task graph (dry run, filtered)"
+            echo '```'
+            head -40 /tmp/dryrun.txt 2>/dev/null || echo "no dry run log"
+            echo '```'
+            echo ""
+            echo "### Last 40 lines of the gradle log"
+            echo '```'
+            tail -40 /tmp/gradle.log 2>/dev/null || echo "no gradle log"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vip-chat-android-test
+          path: |
+            **/build/outputs/**/*.apk
+            **/build/outputs/**/*.aab
+            **/build/intermediates/**/*.apk
+            /tmp/monitor.log
+            /tmp/gradle.log
+            /tmp/dryrun.log
+          if-no-files-found: warn
+
+
+      - name: Preview hook for the emulator
+        run: |
+          python3 - <<'PY'
+          import io
+          path = "TMessagesProj/src/main/java/org/telegram/ui/LaunchActivity.java"
+          src = io.open(path, encoding="utf-8").read()
+          if "vip_section" in src:
+              raise SystemExit("already patched")
+          old = """            if (!UserConfig.getInstance(currentAccount).isClientActivated()) {
+                          actionBarLayout.addFragmentToStack(getClientNotActivatedFragment());"""
+          old = old.replace("                          ", "                ")
+          new = """            if (!UserConfig.getInstance(currentAccount).isClientActivated()) {
+                          BaseFragment vipPreviewFragment = null;
+                          try {
+                              Intent vipPreviewIntent = getIntent();
+                              String vipSection = vipPreviewIntent != null ? vipPreviewIntent.getStringExtra("vip_section") : null;
+                              if ("extera".equals(vipSection)) {
+                                  vipPreviewFragment = new VipExteraFragment();
+                              } else if ("ayu".equals(vipSection)) {
+                                  vipPreviewFragment = new VipAyuFragment();
+                              }
+                          } catch (Throwable t) {
+                          }
+                          actionBarLayout.addFragmentToStack(vipPreviewFragment != null ? vipPreviewFragment : getClientNotActivatedFragment());"""
+          new = new.replace("                          ", "                ")
+          if old not in src:
+              raise SystemExit("LaunchActivity anchor not found")
+          io.open(path, "w", encoding="utf-8").write(src.replace(old, new, 1))
+          print("patched: LaunchActivity preview hook")
+          PY
+
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm || echo "no /dev/kvm"
+
+      - name: Build x86_64 APK for the emulator
+        run: |
+          set -euo pipefail
+          ./gradlew :TMessagesProj_AppStandalone:assembleAfatStandalone -Pandroid.injected.build.abi=x86_64 -Pandroid.injected.testOnly=false --no-daemon 2>&1 | tail -60
+          APK=TMessagesProj_AppStandalone/build/intermediates/apk/afat/standalone/app.apk
+          test -f "$APK"
+          cp "$APK" /tmp/vip-x86.apk
+          ls -la /tmp/vip-x86.apk
+
+      - name: Write the emulator script
+        run: |
+          cat > /tmp/emu.sh <<'EMU'
+          set -x
+          if ! adb install -r -t /tmp/vip-x86.apk; then
+            echo "INSTALL FAILED - that is the only thing that turns this step red"
+            exit 1
+          fi
+          adb shell am start -n org.telegram.messenger.web/org.telegram.ui.LaunchActivity -e vip_section extera
+          sleep 20
+          adb exec-out screencap -p > /tmp/emulator-section.png
+          adb logcat -d > /tmp/emulator-logcat.txt
+          SIZE=$(stat -c %s /tmp/emulator-section.png 2>/dev/null || echo 0)
+          echo "screenshot bytes: $SIZE"
+          EMU
+
+      - name: Emulator smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: default
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: sh /tmp/emu.sh
+
+      - name: Upload emulator proof
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-proof
+          path: |
+            /tmp/emulator-section.png
+            /tmp/emulator-logcat.txt
+          if-no-files-found: warn
