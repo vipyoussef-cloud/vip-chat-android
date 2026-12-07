@@ -1,0 +1,26 @@
+name: Dump emulator proof to the release
+on:
+  workflow_dispatch:
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download the emulator proof from the look pass 31 build
+        uses: actions/download-artifact@v4
+        with:
+          name: emulator-proof
+          run-id: 47859052115
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: proof
+      - name: List what came out of the artifact
+        run: ls -lR proof
+      - name: Attach the real frame to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release upload v0.22-look-pass-31 proof/emulator-section.png --clobber --repo "$GITHUB_REPOSITORY"
+          gh release view v0.22-look-pass-31 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
