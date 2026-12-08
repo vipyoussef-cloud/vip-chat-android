@@ -5589,6 +5589,16 @@ jobs:
                   return any;
               }
 
+              static boolean isShowing(org.telegram.ui.DialogsActivity fragment) {
+                  for (int a = 0; a < ALL.size(); a++) {
+                      VipGallery gallery = ALL.get(a);
+                      if (gallery != null && gallery.fragment == fragment && !gallery.chatsMode) {
+                          return true;
+                      }
+                  }
+                  return false;
+              }
+
               static boolean closeViewer(org.telegram.ui.DialogsActivity fragment, boolean animate) {
                   for (int a = 0; a < ALL.size(); a++) {
                       VipGallery gallery = ALL.get(a);
@@ -6027,6 +6037,9 @@ jobs:
                   } else {
                       setVisibility(VISIBLE);
                       listView.setVisibility(android.view.View.INVISIBLE);
+                  }
+                  if (fragment != null) {
+                      fragment.updateFloatingButtonVisibility(true);
                   }
               }
 
@@ -6674,7 +6687,18 @@ jobs:
           io.open(vp, "w", encoding="utf-8").write(vsrc)
           print("patched: horizontal page swiping off")
 
-          # ---- 8. versionCode bump
+          # ---- 8. no floating buttons over the gallery
+          fb = "    private void updateFloatingButtonVisibility(boolean animated) {\n        final boolean isVisible = !("
+          if src.count(fb) != 1:
+              print("FAIL: floating button anchor count " + str(src.count(fb)))
+              sys.exit(1)
+          fb_new = ("    public void updateFloatingButtonVisibility(boolean animated) {\n"
+                    "        final boolean isVisible = !VipGallery.isShowing(this) && !(")
+          src = src.replace(fb, fb_new, 1)
+          io.open(dialogs, "w", encoding="utf-8").write(src)
+          print("patched: floating buttons stay off the gallery")
+
+          # ---- 9. versionCode bump
           g = "gradle.properties"
           gs = io.open(g, encoding="utf-8").read()
           gs2 = re.sub(r"(?m)^APP_VERSION_CODE=\d+$", "APP_VERSION_CODE=7445", gs)
