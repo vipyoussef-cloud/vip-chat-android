@@ -1,4 +1,4 @@
-name: Build APK (arm64, VIP Chat recovery, versionCode 74459, no release)
+name: Build APK (arm64, VIP Chat recovery, versionCode 74469, no release)
 
 on:
   workflow_dispatch:
@@ -5517,8 +5517,8 @@ jobs:
           g = "gradle.properties"
           gs = io.open(g, encoding="utf-8").read()
           if "APP_VERSION_CODE=7443" in gs:
-              io.open(g, "w", encoding="utf-8").write(gs.replace("APP_VERSION_CODE=7443", "APP_VERSION_CODE=7445", 1))
-              print("patched: versionCode base 7443 -> 7445 (APK 74459)")
+              io.open(g, "w", encoding="utf-8").write(gs.replace("APP_VERSION_CODE=7443", "APP_VERSION_CODE=7446", 1))
+              print("patched: versionCode base 7443 -> 7446 (APK 74469)")
           else:
               raise SystemExit("versionCode anchor 7443 not found")
           print("verified: compose hint pass applied")
